@@ -1809,13 +1809,16 @@ def vertical_integral_pressure(
 
 
 @overload
-def vertical_integral_pressure(data: "FieldList", p: "FieldList | None" = None) -> "FieldList": ...
+def vertical_integral_pressure(
+    data: "FieldList", p: "FieldList | None" = None, column_keys: "list[str] | None" = None
+) -> "FieldList": ...
 
 
 def vertical_integral_pressure(
     data: "ArrayLike | xarray.DataArray | FieldList",
     p: "ArrayLike | xarray.DataArray | FieldList | None" = None,
     vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
 ):
     r"""Integrate data over pressure.
 
@@ -1835,9 +1838,12 @@ def vertical_integral_pressure(
     ----------
     data : array-like | xarray.DataArray | FieldList
         Data to be integrated. The axis, dimension or fields corresponding to the vertical
-        coordinate are defined by ``vertical_dim``. When the input data is FieldList it must
-        hold a single vertical column: one field per level, with unique levels and the same
-        parameter, base date and time, step and ensemble member.
+        coordinate are defined by ``vertical_dim``. When the input data is FieldList it can
+        hold many vertical columns (any mix of parameters, base times, steps, ensemble members,
+        experiments, grids, ...): a column is the set of fields that differ only in their
+        vertical level, one field per level with unique levels and a single level type. By
+        default two fields belong to the same column when all their non-vertical metadata is
+        equal. See ``column_keys``.
     p : array-like | xarray.DataArray | FieldList | None
         Pressure (Pa) on the data levels (:math:`N` values along the vertical) or on the
         layer interfaces (:math:`N + 1` values). The accepted form depends on the type of
@@ -1851,10 +1857,13 @@ def vertical_integral_pressure(
           must be dimensions of ``data``: the missing ones are broadcast over the data. When
           None (default) the ``vertical_dim`` coordinate of ``data`` is used; its "units"
           attribute may be "Pa" (default) or "hPa".
-        - FieldList: one field for each level of ``data``, on the same levels, or one more
-          field than ``data``, holding the pressure of the layer interfaces enclosing the
-          data levels. When None (default) the pressure is taken from the level metadata of
-          ``data``, which must be on pressure levels.
+        - FieldList: for each column of ``data``, one field for each level, on the same
+          levels, or one more field, holding the pressure of the layer interfaces enclosing
+          the data levels. ``p`` is split into columns like ``data``. A single column is
+          used for every column of ``data``, otherwise each column of ``data`` is paired
+          with the column of ``p`` with the same time, ensemble, grid and experiment metadata
+          (the parameter and the level are not compared). When None (default) the pressure
+          is taken from the level metadata of ``data``, which must be on pressure levels.
 
     vertical_dim : int | str | None
         Vertical dimension specification. The accepted form depends on the type of ``data``:
@@ -1864,21 +1873,32 @@ def vertical_integral_pressure(
         - xarray.DataArray: the name of the vertical dimension in ``data`` (default: "z").
         - FieldList: this keyword argument is not supported.
 
+    column_keys : list of str | None
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        They replace the automatic identity (all the non-vertical metadata) for ``data`` and
+        ``p``. Vertical keys are not allowed. When None (default) the automatic identity is
+        used. It is not supported for array-like and xarray.DataArray input.
+
     Returns
     -------
     array-like | xarray.DataArray | FieldList
         The vertically integrated data. The shape is the one of ``data`` with the vertical
-        axis removed. For FieldList input the result is a FieldList holding a single field
-        with the level type "entire_atmosphere".
+        axis removed. For FieldList input the result is a FieldList holding one field with the
+        level type "entire_atmosphere" for each column of ``data``, in the order the columns
+        first appear in ``data``.
 
     Raises
     ------
     ValueError
         If the number of vertical values or the shape of ``p`` are inconsistent with
-        ``data``.
+        ``data``. For FieldList input also if a column has duplicate levels or more than one
+        level type, if a column of ``data`` has no (or more than one) matching column in ``p``
+        or if ``column_keys`` contains a vertical key.
     TypeError
         If the input data is array-like and ``p`` is missing, or if the input data is
-        FieldList and ``vertical_dim`` is given.
+        FieldList and ``vertical_dim`` is given, or if the input data is array-like or
+        xarray.DataArray and ``column_keys`` is given.
 
     See Also
     --------
@@ -1909,6 +1929,8 @@ def vertical_integral_pressure(
         _kwargs["p"] = p
     if vertical_dim is not None:
         _kwargs["vertical_dim"] = vertical_dim
+    if column_keys is not None:
+        _kwargs["column_keys"] = column_keys
 
     return dispatch(vertical_integral_pressure, xarray=True, fieldlist=True, array=True)(data, **_kwargs)
 
@@ -1930,7 +1952,10 @@ def vertical_integral_height(
 
 @overload
 def vertical_integral_height(
-    data: "FieldList", h: "FieldList | None" = None, rho: "FieldList | None" = None
+    data: "FieldList",
+    h: "FieldList | None" = None,
+    rho: "FieldList | None" = None,
+    column_keys: "list[str] | None" = None,
 ) -> "FieldList": ...
 
 
@@ -1939,6 +1964,7 @@ def vertical_integral_height(
     h: "ArrayLike | xarray.DataArray | FieldList | None" = None,
     rho: "ArrayLike | xarray.DataArray | FieldList | None" = None,
     vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
 ):
     r"""Integrate data over geometric height.
 
@@ -1959,9 +1985,12 @@ def vertical_integral_height(
     ----------
     data : array-like | xarray.DataArray | FieldList
         Data to be integrated. The axis, dimension or fields corresponding to the vertical
-        coordinate are defined by ``vertical_dim``. When the input data is FieldList it must
-        hold a single vertical column: one field per level, with unique levels and the same
-        parameter, base date and time, step and ensemble member.
+        coordinate are defined by ``vertical_dim``. When the input data is FieldList it can
+        hold many vertical columns (any mix of parameters, base times, steps, ensemble members,
+        experiments, grids, ...): a column is the set of fields that differ only in their
+        vertical level, one field per level with unique levels and a single level type. By
+        default two fields belong to the same column when all their non-vertical metadata is
+        equal. See ``column_keys``.
     h : array-like | xarray.DataArray | FieldList | None
         Geometric height (m) on the data levels (:math:`N` values along the vertical) or on
         the layer interfaces (:math:`N + 1` values). The accepted form depends on the type of
@@ -1975,16 +2004,20 @@ def vertical_integral_height(
           must be dimensions of ``data``: the missing ones are broadcast over the data. When
           None (default) the ``vertical_dim`` coordinate of ``data`` is used; its "units"
           attribute may be "m" (default) or "km".
-        - FieldList: one field for each level of ``data``, on the same levels, or one more
-          field than ``data``, holding the height of the layer interfaces enclosing the data
-          levels. When None (default) the height is taken from the level metadata of
-          ``data``, which must be on "height_above_ground_level" or
-          "height_above_mean_sea_level" levels.
+        - FieldList: for each column of ``data``, one field for each level, on the same
+          levels, or one more field, holding the height of the layer interfaces enclosing
+          the data levels. ``h`` is split into columns like ``data``. A single column is
+          used for every column of ``data``, otherwise each column of ``data`` is paired
+          with the column of ``h`` with the same time, ensemble, grid and experiment metadata
+          (the parameter and the level are not compared). When None (default) the height is
+          taken from the level metadata of ``data``, which must be on
+          "height_above_ground_level" or "height_above_mean_sea_level" levels.
     rho : array-like | xarray.DataArray | FieldList | None
         Air density (kg m-3) on the :math:`N` data levels, in the same form as the level
         values of ``h``. When None (default) the plain integral over height is computed.
-        For FieldList input it is a FieldList with one field for each level of ``data``, on
-        the same levels.
+        For FieldList input it is a FieldList with, for each column of ``data``, one field
+        for each level, on the same levels; it is split into columns and paired with the
+        columns of ``data`` like ``h``.
     vertical_dim : int | str | None
         Vertical dimension specification. The accepted form depends on the type of ``data``:
 
@@ -1993,21 +2026,32 @@ def vertical_integral_height(
         - xarray.DataArray: the name of the vertical dimension in ``data`` (default: "z").
         - FieldList: this keyword argument is not supported.
 
+    column_keys : list of str | None
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        They replace the automatic identity (all the non-vertical metadata) for ``data``,
+        ``h`` and ``rho``. Vertical keys are not allowed. When None (default) the automatic
+        identity is used. It is not supported for array-like and xarray.DataArray input.
+
     Returns
     -------
     array-like | xarray.DataArray | FieldList
         The vertically integrated data. The shape is the one of ``data`` with the vertical
-        axis removed. For FieldList input the result is a FieldList holding a single field
-        with the level type "entire_atmosphere".
+        axis removed. For FieldList input the result is a FieldList holding one field with the
+        level type "entire_atmosphere" for each column of ``data``, in the order the columns
+        first appear in ``data``.
 
     Raises
     ------
     ValueError
         If the number of vertical values or the shape of ``h`` and ``rho`` are
-        inconsistent with ``data``.
+        inconsistent with ``data``. For FieldList input also if a column has duplicate levels
+        or more than one level type, if a column of ``data`` has no (or more than one)
+        matching column in ``h`` or ``rho`` or if ``column_keys`` contains a vertical key.
     TypeError
         If the input data is array-like and ``h`` is missing, or if the input data is
-        FieldList and ``vertical_dim`` is given.
+        FieldList and ``vertical_dim`` is given, or if the input data is array-like or
+        xarray.DataArray and ``column_keys`` is given.
 
     See Also
     --------
@@ -2038,5 +2082,7 @@ def vertical_integral_height(
         _kwargs["rho"] = rho
     if vertical_dim is not None:
         _kwargs["vertical_dim"] = vertical_dim
+    if column_keys is not None:
+        _kwargs["column_keys"] = column_keys
 
     return dispatch(vertical_integral_height, xarray=True, fieldlist=True, array=True)(data, **_kwargs)

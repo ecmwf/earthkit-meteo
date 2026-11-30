@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+from math import prod
 from typing import Any
 
 from earthkit.utils.array import array_namespace
@@ -17,61 +18,73 @@ from numpy.typing import ArrayLike
 from earthkit.meteo import constants
 
 
-def _vertical_array(xp: Any, arr: ArrayLike, data_shape: tuple, vertical_dim: int, name: str) -> ArrayLike:
-    """Return ``arr`` with the vertical axis first and the dimensionality of the data.
+def _vertical_axis(xp: Any, data: ArrayLike, vertical_dim: int) -> int:
+    """Return the non-negative position of the vertical axis of ``data``."""
+    ndim = data.ndim
+    if not -ndim <= vertical_dim < ndim:
+        # let the array namespace raise its own out-of-bounds error
+        xp.moveaxis(data, vertical_dim, 0)
+        raise ValueError(f"axis {vertical_dim} is out of bounds for array of dimension {ndim}")
+    return vertical_dim % ndim
 
-    ``data_shape`` is the shape of the data with its vertical axis moved to the first
-    position. ``arr`` is either 1D, in which case trailing singleton dimensions are
-    added to get the same number of dimensions as the data, or it has the same number of
-    dimensions as the data with the vertical axis at ``vertical_dim`` and all the other
-    dimensions singleton or matching those of the data.
+
+def _vertical_slice(arr: ArrayLike, axis: int, start: int | None, stop: int | None) -> ArrayLike:
+    """Return ``arr[start:stop]`` along ``axis`` (a view, keeping all the dimensions)."""
+    return arr[(slice(None),) * axis + (slice(start, stop),)]
+
+
+def _vertical_array(xp: Any, arr: ArrayLike, data_shape: tuple, axis: int, vertical_dim: int, name: str) -> ArrayLike:
+    """Return ``arr`` with the dimensionality of the data and the vertical axis at ``axis``.
+
+    ``data_shape`` is the shape of the data and ``axis`` the position of its vertical
+    axis. ``arr`` is either 1D, in which case singleton dimensions are added to get the
+    same number of dimensions as the data, or it has the same number of dimensions as the
+    data with the vertical axis at ``vertical_dim`` and all the other dimensions
+    singleton or matching those of the data. The array is never copied.
     """
     ndim = len(data_shape)
     arr = xp.asarray(arr)
     shape = arr.shape
     if arr.ndim == 1:
-        return xp.reshape(arr, (shape[0],) + (1,) * (ndim - 1))
+        return xp.reshape(arr, (1,) * axis + (shape[0],) + (1,) * (ndim - axis - 1))
 
     if arr.ndim != ndim:
         raise ValueError(
             f'"{name}" must be 1D or have the same number of dimensions as "data" ({ndim}). Found {name}.shape={shape}.'
         )
 
-    arr = xp.moveaxis(arr, vertical_dim, 0)
-    if any(s != 1 and s != d for s, d in zip(arr.shape[1:], data_shape[1:])):
+    # the shape of the data with the vertical axis first
+    moved_shape = (data_shape[axis],) + tuple(data_shape[:axis]) + tuple(data_shape[axis + 1 :])
+    others = tuple(shape[:axis]) + tuple(shape[axis + 1 :])
+    if any(s != 1 and s != d for s, d in zip(others, moved_shape[1:])):
         raise ValueError(
-            f'"{name}" with shape {shape} is not compatible with "data" with shape {tuple(data_shape)}. '
+            f'"{name}" with shape {shape} is not compatible with "data" with shape {moved_shape}. '
             f'The vertical axis must be at "vertical_dim"={vertical_dim} and all the other dimensions '
             "must be singleton or match those of the data."
         )
     return arr
 
 
-def _vertical_weights(xp: Any, x: ArrayLike, data_shape: tuple, vertical_dim: int, name: str) -> ArrayLike:
-    """Compute the vertical integration weights of the coordinate ``x`` along the first axis.
+def _vertical_coordinate(
+    xp: Any, x: ArrayLike, data_shape: tuple, axis: int, vertical_dim: int, name: str
+) -> tuple[ArrayLike, bool]:
+    """Validate the vertical coordinate ``x`` and return it with the type of its values.
 
-    ``data_shape`` is the shape of the data with the vertical axis first and ``N =
-    data_shape[0]`` levels. ``x`` holds the coordinate values either on the data levels
-    (``N`` values) or on the layer interfaces (``N + 1`` values), as a 1D array or in the
-    shape of the data (see :func:`_vertical_array`).
-
-    With level coordinates the trapezoidal rule is used: the weight of level ``i`` is
-    ``abs(x[i + 1] - x[i - 1]) / 2`` with half weights at the ends. With interface
-    coordinates the weight of level ``k`` is the exact thickness of the layer between
-    interfaces ``k`` and ``k + 1``: ``abs(x[k + 1] - x[k])``. The absolute differences
-    make the direction of the coordinate irrelevant, but ``x`` must be monotonic along
-    the vertical. The weights are returned with the vertical axis first and the same
-    number of dimensions as the data.
+    ``x`` holds the coordinate values either on the data levels (``N`` values along the
+    vertical axis, returned flag ``False``) or on the layer interfaces (``N + 1`` values,
+    returned flag ``True``), as a 1D array or in the shape of the data (see
+    :func:`_vertical_array`). The returned array has the dimensionality of the data.
     """
-    nlev = data_shape[0]
-    x = _vertical_array(xp, x, data_shape, vertical_dim, name)
+    nlev = data_shape[axis]
+    x = _vertical_array(xp, x, data_shape, axis, vertical_dim, name)
+    nx = x.shape[axis]
 
-    if x.shape[0] == nlev + 1:  # interface coordinates
-        return xp.abs(x[1:, ...] - x[:-1, ...])
+    if nx == nlev + 1:
+        return x, True
 
-    if x.shape[0] != nlev:
+    if nx != nlev:
         raise ValueError(
-            f'Inconsistent number of levels: "{name}" has {x.shape[0]} value(s) along the vertical axis, '
+            f'Inconsistent number of levels: "{name}" has {nx} value(s) along the vertical axis, '
             f"but data has {nlev} level(s). It must contain {nlev} values (on the data levels) or "
             f"{nlev + 1} values (on the layer interfaces)."
         )
@@ -81,11 +94,74 @@ def _vertical_weights(xp: Any, x: ArrayLike, data_shape: tuple, vertical_dim: in
             f'At least two levels are needed to integrate over "{name}" given on the data levels. Found '
             f"{nlev} level(s). Pass the {nlev + 1} layer interface values instead."
         )
+    return x, False
 
-    mid = 0.5 * (x[:-1, ...] + x[1:, ...])
-    left = xp.concatenate((x[:1, ...], mid), axis=0)
-    right = xp.concatenate((mid, x[-1:, ...]), axis=0)
-    return xp.abs(right - left)
+
+def _vertical_sum(
+    xp: Any, data: ArrayLike, x: ArrayLike, interfaces: bool, rho: ArrayLike | None, axis: int
+) -> ArrayLike:
+    """Sum ``data * rho * w`` along ``axis``, where ``w`` are the integration weights of ``x``.
+
+    ``x`` and ``rho`` have the dimensionality of ``data`` and ``x`` is as returned by
+    :func:`_vertical_coordinate`. ``rho`` is optional and is applied to the data before
+    the weights.
+
+    With level coordinates the trapezoidal rule is used: the weight of level ``i`` is
+    ``abs(x[i + 1] - x[i - 1]) / 2`` with half weights ``abs(x[1] - x[0]) / 2`` and
+    ``abs(x[-1] - x[-2]) / 2`` at the ends. With interface coordinates the weight of level
+    ``k`` is the exact thickness of the layer between interfaces ``k`` and ``k + 1``:
+    ``abs(x[k + 1] - x[k])``. The absolute differences make the direction of the
+    coordinate irrelevant, but ``x`` must be monotonic along the vertical.
+
+    The weights are always computed from differences of the coordinate values, never
+    from layer midpoints: the midpoints of large values (e.g. ``1e8``) are rounded
+    before they are subtracted, which cancels the layer thicknesses. The result is the
+    same for all the representations of the coordinate (1D, singleton dimensions or
+    same shape as the data).
+
+    When the coordinate is the same for all the columns (all its dimensions but the
+    vertical one are singleton) the weights are small and are built directly. Otherwise
+    the weights would be as large as the data and the passes over such arrays are
+    avoided: the weights are never concatenated or moved. The interior levels of the
+    trapezoidal rule are summed first and the end levels are added next. The factor
+    ``0.5`` is always applied to the weights, before the products with the data, so that
+    the products and sums cannot overflow when the result is representable. The vertical
+    axis is never moved.
+    """
+    if rho is not None:
+        data = data * rho
+
+    if interfaces:
+        w = xp.abs(_vertical_slice(x, axis, 1, None) - _vertical_slice(x, axis, None, -1))
+        return xp.sum(data * w, axis=axis)
+
+    # integer coordinates must give floating point weights like in "0.5 * x"
+    dtype = (0.5 * _vertical_slice(x, axis, 0, 1)).dtype
+    if x.dtype != dtype:
+        x = xp.astype(x, dtype)
+
+    nlev = data.shape[axis]
+    # the factor 0.5 is applied to the weights, before the products with the data, so that
+    # the products and the sums cannot overflow when the result is representable
+    w_first = 0.5 * xp.abs(_vertical_slice(x, axis, 1, 2) - _vertical_slice(x, axis, 0, 1))
+    w_last = 0.5 * xp.abs(_vertical_slice(x, axis, -1, None) - _vertical_slice(x, axis, -2, -1))
+    w_int = None
+    if nlev > 2:
+        w_int = 0.5 * xp.abs(_vertical_slice(x, axis, 2, None) - _vertical_slice(x, axis, None, -2))
+
+    if prod(x.shape) == x.shape[axis]:
+        # the coordinate is the same everywhere: the weights are cheap to build
+        parts = (w_first, w_last) if w_int is None else (w_first, w_int, w_last)
+        w = xp.concatenate(parts, axis=axis)
+        return xp.sum(data * w, axis=axis)
+
+    res = xp.sum(
+        _vertical_slice(data, axis, 0, 1) * w_first + _vertical_slice(data, axis, -1, None) * w_last,
+        axis=axis,
+    )
+    if w_int is not None:
+        res = res + xp.sum(_vertical_slice(data, axis, 1, -1) * w_int, axis=axis)
+    return res
 
 
 def vertical_integral_pressure(data: ArrayLike, p: ArrayLike, vertical_dim: int = 0) -> ArrayLike:
@@ -185,9 +261,10 @@ def vertical_integral_pressure(data: ArrayLike, p: ArrayLike, vertical_dim: int 
     axis first, as the default ``vertical_dim=0`` expects.
     """
     xp = array_namespace(data, p)
-    data = xp.moveaxis(xp.asarray(data), vertical_dim, 0)
-    w = _vertical_weights(xp, p, data.shape, vertical_dim, "p")
-    return xp.sum(data * w, axis=0) / constants.g
+    data = xp.asarray(data)
+    axis = _vertical_axis(xp, data, vertical_dim)
+    p, interfaces = _vertical_coordinate(xp, p, data.shape, axis, vertical_dim, "p")
+    return _vertical_sum(xp, data, p, interfaces, None, axis) / constants.g
 
 
 def vertical_integral_height(
@@ -289,16 +366,16 @@ def vertical_integral_height(
     layer means), not for arbitrary fields.
     """
     xp = array_namespace(data, h, rho)
-    data = xp.moveaxis(xp.asarray(data), vertical_dim, 0)
-    w = _vertical_weights(xp, h, data.shape, vertical_dim, "h")
+    data = xp.asarray(data)
+    axis = _vertical_axis(xp, data, vertical_dim)
+    h, interfaces = _vertical_coordinate(xp, h, data.shape, axis, vertical_dim, "h")
 
     if rho is not None:
-        rho = _vertical_array(xp, rho, data.shape, vertical_dim, "rho")
-        if rho.shape[0] != data.shape[0]:
+        rho = _vertical_array(xp, rho, data.shape, axis, vertical_dim, "rho")
+        if rho.shape[axis] != data.shape[axis]:
             raise ValueError(
-                f'Inconsistent number of levels: "rho" has {rho.shape[0]} value(s) along the vertical axis, '
-                f"but data has {data.shape[0]} level(s). It must be defined on the data levels."
+                f'Inconsistent number of levels: "rho" has {rho.shape[axis]} value(s) along the vertical axis, '
+                f"but data has {data.shape[axis]} level(s). It must be defined on the data levels."
             )
-        data = data * rho
 
-    return xp.sum(data * w, axis=0)
+    return _vertical_sum(xp, data, h, interfaces, rho, axis)
