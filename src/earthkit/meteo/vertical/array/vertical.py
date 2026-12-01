@@ -676,12 +676,13 @@ def pressure_on_hybrid_levels(
 
         if levels[0] == levels_min:
             levels_ref = xp.arange(levels_min, levels_max + 1, dtype=int)
-            if xp.any(levels != levels_ref):
-                raise ValueError("Levels must be a contiguous range.")
         elif levels[-1] == levels_min:
             levels_ref = xp.arange(levels_max, levels_min - 1, -1, dtype=int)
-            if xp.any(levels != levels_ref):
-                raise ValueError("Levels must be a contiguous range.")
+        else:
+            raise ValueError("Levels must be a contiguous range.")
+
+        if levels.shape != levels_ref.shape or xp.any(levels != levels_ref):
+            raise ValueError("Levels must be a contiguous range.")
 
         ascending = levels[0] < levels[-1]
 
@@ -1022,19 +1023,14 @@ def relative_geopotential_thickness_on_hybrid_levels(
 
     levels = _hybrid_subset(t, A, B, vertical_dim)
 
-    alpha, delta = pressure_on_hybrid_levels(sp, A, B, levels=levels, alpha_top=alpha_top, output=("alpha", "delta"))
-
-    # return relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
-    #     t, q, alpha, delta, vertical_dim=vertical_dim
-    # )
-
     # move the vertical axis to the first position
     if vertical_dim != 0:
-        # move the vertical axis to the first position
-        alpha = xp.moveaxis(alpha, vertical_dim, 0)
-        delta = xp.moveaxis(delta, vertical_dim, 0)
         t = xp.moveaxis(t, vertical_dim, 0)
         q = xp.moveaxis(q, vertical_dim, 0)
+
+    # alpha and delta are computed with the vertical axis first
+    sp = _broadcast_surface(sp, t.shape[1:], xp)
+    alpha, delta = pressure_on_hybrid_levels(sp, A, B, levels=levels, alpha_top=alpha_top, output=("alpha", "delta"))
 
     dphi = _compute_relative_geopotential_thickness_on_hybrid_levels(t, q, alpha, delta, xp)
 
@@ -1117,8 +1113,7 @@ def geopotential_on_hybrid_levels(
     """
     z = relative_geopotential_thickness_on_hybrid_levels(t, q, sp, A, B, vertical_dim=vertical_dim, alpha_top=alpha_top)
     xp = array_namespace(z, zs)
-    zs = xp.asarray(zs)
-    return z + zs
+    return z + _surface_on_profile(zs, z.shape, vertical_dim, xp)
 
 
 def height_on_hybrid_levels(
@@ -1223,7 +1218,7 @@ def height_on_hybrid_levels(
     xp = array_namespace(z_thickness)
 
     if h_reference == "sea":
-        zs = xp.asarray(zs)
+        zs = _surface_on_profile(zs, z_thickness.shape, vertical_dim, xp)
         z = z_thickness + zs
         if h_type == "geometric":
             h = geometric_height_from_geopotential(z)
@@ -1231,7 +1226,7 @@ def height_on_hybrid_levels(
             h = geopotential_height_from_geopotential(z)
     else:
         if h_type == "geometric":
-            zs = xp.asarray(zs)
+            zs = _surface_on_profile(zs, z_thickness.shape, vertical_dim, xp)
             h_surf = geometric_height_from_geopotential(zs)
             z = z_thickness + zs
             h = geometric_height_from_geopotential(z) - h_surf
@@ -1239,6 +1234,31 @@ def height_on_hybrid_levels(
             h = geopotential_height_from_geopotential(z_thickness)
 
     return h
+
+
+def _broadcast_surface(x, shape, xp):
+    """Helper function to broadcast a surface field to the horizontal ``shape`` of the profiles."""
+    x = xp.asarray(x)
+    shape = tuple(shape)
+    if tuple(x.shape) == shape:
+        return x
+    # fields with the same size as the horizontal shape, only differing in length-1 axes
+    # (e.g. shape (1,) or (1, 1) for 1D profiles), are reshaped
+    if [n for n in x.shape if n != 1] == [n for n in shape if n != 1] and x.ndim != len(shape):
+        return xp.reshape(x, shape)
+    return xp.broadcast_to(x, shape)
+
+
+def _surface_on_profile(x, profile_shape, vertical_dim, xp):
+    """Helper function to broadcast a surface field against profiles.
+
+    ``x`` is broadcast to the horizontal shape of the profiles (``profile_shape`` without
+    the ``vertical_dim`` axis) and a length-1 axis is inserted at ``vertical_dim``.
+    """
+    ndim = len(profile_shape)
+    axis = vertical_dim % ndim if ndim > 0 else 0
+    shape = profile_shape[:axis] + profile_shape[axis + 1 :]
+    return xp.expand_dims(_broadcast_surface(x, shape, xp), axis=axis)
 
 
 def _hybrid_subset(data, A, B, vertical_dim=0):
@@ -1368,7 +1388,13 @@ def interpolate_hybrid_to_pressure_levels(
 
     levels = _hybrid_subset(data, A, B, vertical_dim)
 
-    p = pressure_on_hybrid_levels(sp, A, B, levels=levels, alpha_top=alpha_top, output="full")
+    # broadcast sp to the horizontal shape of data
+    axis = vertical_dim % data.ndim
+    sp = _broadcast_surface(sp, data.shape[:axis] + data.shape[axis + 1 :], xp)
+
+    p = pressure_on_hybrid_levels(
+        sp, A, B, levels=levels, alpha_top=alpha_top, output="full", vertical_dim=vertical_dim
+    )
     return interpolate_monotonic(
         data=data,
         coords=p,
@@ -1648,11 +1674,23 @@ def interpolate_pressure_to_height_levels(
     - :ref:`/tutorials/vertical/interpolate_pl_to_hl_array.ipynb`
 
     """
+    if h_reference == "ground":
+        # the surface field is broadcast to the horizontal shape of the profiles and
+        # gets a length-1 axis at vertical_dim
+        xp = array_namespace(z, zs)
+        z = xp.asarray(z)
+        data_shape = tuple(xp.asarray(data).shape)
+        if z.ndim == len(data_shape):
+            # z may be broadcastable against data (e.g. (nlev, 1, 1))
+            profile_shape = tuple(max(a, b) for a, b in zip(z.shape, data_shape))
+        else:
+            profile_shape = tuple(z.shape)
+        zs = _surface_on_profile(zs, profile_shape, vertical_dim, xp)
+
     if h_type == "geometric":
         h = geometric_height_from_geopotential(z)
         if h_reference == "ground":
-            zs_h = geometric_height_from_geopotential(zs)
-            h = h - zs_h
+            h = h - geometric_height_from_geopotential(zs)
     else:
         if h_reference == "ground":
             z = z - zs
@@ -1693,8 +1731,10 @@ def interpolate_monotonic(
     coords : ArrayLike
         Vertical coordinates related to ``data``. Either must have the same
         shape as ``data`` or be a 1D array with length equal to the size of
-        the number of levels in ``data``. Must be monotonic (either sorted
-        ascending or descending) along the vertical axis.
+        the number of levels in ``data``. Any other shape must be broadcastable
+        against ``data`` (e.g. ``(nlev, 1, 1)`` for a 3D ``data`` with the vertical
+        axis first). Must be monotonic (either sorted ascending or descending)
+        along the vertical axis.
     target_coords : ArrayLike
         Target coordinate levels to which ``data`` will be interpolated. It can be
         either a scalar or a 1D array of coordinate levels. Alternatively, it can be a
@@ -1726,7 +1766,7 @@ def interpolate_monotonic(
         of coordinate as ``coords``.
     vertical_dim : int
         Axis corresponding to the vertical coordinate in the input arrays and also in the
-        output array. Default is 0 (first axis).
+        output array. Negative values are allowed. Default is 0 (first axis).
 
 
     Returns
@@ -1793,14 +1833,27 @@ def _lapse_rate(t_sfc, h_sfc, xp):
     )
 
 
-def _below_surface_levels(t_sfc, h_sfc, p_sfc, target_p):
-    # a 1D target_p is a list of levels: add a leading level axis
+def _below_surface_levels(t_sfc, h_sfc, p_sfc, target_p, vertical_dim=0):
+    # A 1D target_p is a list of levels: add a leading level axis. Returns the
+    # target and a flag telling if the level axis was added, in which case the
+    # result must be passed through _move_level_axis().
     xp = array_namespace(t_sfc, h_sfc, p_sfc, target_p)
     target_p = xp.asarray(target_p)
-    if target_p.ndim == 1:
-        ndim = max(xp.asarray(x).ndim for x in (t_sfc, h_sfc, p_sfc))
-        target_p = xp.reshape(target_p, (-1,) + (1,) * ndim)
-    return target_p
+    if target_p.ndim != 1:
+        return target_p, False
+
+    ndim = max(xp.asarray(x).ndim for x in (t_sfc, h_sfc, p_sfc))
+    out_ndim = ndim + 1
+    if not -out_ndim <= vertical_dim < out_ndim:
+        raise ValueError(f"vertical_dim={vertical_dim} is out of range for a result with {out_ndim} dimension(s)")
+    return xp.reshape(target_p, (-1,) + (1,) * ndim), True
+
+
+def _move_level_axis(result, has_level_axis, vertical_dim):
+    if has_level_axis and vertical_dim != 0:
+        xp = array_namespace(result)
+        result = xp.moveaxis(result, 0, vertical_dim)
+    return result
 
 
 def _temperature_below_surface(t_sfc, h_sfc, p_sfc, target_p):
@@ -1822,7 +1875,7 @@ def _geopotential_below_surface(t_sfc, h_sfc, p_sfc, target_p):
 
 
 def extrapolate_temperature_to_pressure_levels_below_surface(
-    t_sfc: ArrayLike, h_sfc: ArrayLike, p_sfc: ArrayLike, target_p: ArrayLike
+    t_sfc: ArrayLike, h_sfc: ArrayLike, p_sfc: ArrayLike, target_p: ArrayLike, vertical_dim: int = 0
 ) -> ArrayLike:
     r"""Extrapolate temperature from the surface to pressure levels below the surface.
 
@@ -1837,10 +1890,16 @@ def extrapolate_temperature_to_pressure_levels_below_surface(
     p_sfc : ArrayLike
         Surface pressure (Pa).
     target_p : ArrayLike
-        Target pressure(s) (Pa). Either a scalar or a 1D array of pressure levels. In the
-        1D case a new leading vertical axis is added, so the result has the shape
-        ``(len(target_p), *surface_shape)``. Alternatively, a multidimensional array
-        broadcastable against the surface fields.
+        Target pressure(s) (Pa). Either a scalar, a list or a 1D array of pressure levels.
+        In the list/1D case a new vertical axis of length ``len(target_p)`` is added to
+        the surface shape (see ``vertical_dim``); a scalar adds no axis. Alternatively,
+        a multidimensional array broadcastable against the surface fields.
+    vertical_dim : int, optional
+        Position of the new vertical axis in the output when ``target_p`` is a list or
+        a 1D array. Negative values are allowed. Default is 0 (first axis), so the
+        result has the shape ``(len(target_p), *surface_shape)``. Raises a
+        :py:class:`ValueError` if it is out of range for the output dimensions. It is
+        ignored when ``target_p`` is a scalar or a multidimensional array.
 
     Returns
     -------
@@ -1875,12 +1934,13 @@ def extrapolate_temperature_to_pressure_levels_below_surface(
         surface (e.g. for data-driven models), not as a physical estimate.
 
     """
-    target_p = _below_surface_levels(t_sfc, h_sfc, p_sfc, target_p)
-    return _temperature_below_surface(t_sfc, h_sfc, p_sfc, target_p)
+    target_p, has_level_axis = _below_surface_levels(t_sfc, h_sfc, p_sfc, target_p, vertical_dim)
+    res = _temperature_below_surface(t_sfc, h_sfc, p_sfc, target_p)
+    return _move_level_axis(res, has_level_axis, vertical_dim)
 
 
 def extrapolate_geopotential_to_pressure_levels_below_surface(
-    t_sfc: ArrayLike, h_sfc: ArrayLike, p_sfc: ArrayLike, target_p: ArrayLike
+    t_sfc: ArrayLike, h_sfc: ArrayLike, p_sfc: ArrayLike, target_p: ArrayLike, vertical_dim: int = 0
 ) -> ArrayLike:
     r"""Extrapolate geopotential from the surface to pressure levels below the surface.
 
@@ -1895,10 +1955,16 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     p_sfc : ArrayLike
         Surface pressure (Pa).
     target_p : ArrayLike
-        Target pressure(s) (Pa). Either a scalar or a 1D array of pressure levels. In the
-        1D case a new leading vertical axis is added, so the result has the shape
-        ``(len(target_p), *surface_shape)``. Alternatively, a multidimensional array
-        broadcastable against the surface fields.
+        Target pressure(s) (Pa). Either a scalar, a list or a 1D array of pressure levels.
+        In the list/1D case a new vertical axis of length ``len(target_p)`` is added to
+        the surface shape (see ``vertical_dim``); a scalar adds no axis. Alternatively,
+        a multidimensional array broadcastable against the surface fields.
+    vertical_dim : int, optional
+        Position of the new vertical axis in the output when ``target_p`` is a list or
+        a 1D array. Negative values are allowed. Default is 0 (first axis), so the
+        result has the shape ``(len(target_p), *surface_shape)``. Raises a
+        :py:class:`ValueError` if it is out of range for the output dimensions. It is
+        ignored when ``target_p`` is a scalar or a multidimensional array.
 
     Returns
     -------
@@ -1927,5 +1993,6 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
         surface (e.g. for data-driven models), not as a physical estimate.
 
     """
-    target_p = _below_surface_levels(t_sfc, h_sfc, p_sfc, target_p)
-    return _geopotential_below_surface(t_sfc, h_sfc, p_sfc, target_p)
+    target_p, has_level_axis = _below_surface_levels(t_sfc, h_sfc, p_sfc, target_p, vertical_dim)
+    res = _geopotential_below_surface(t_sfc, h_sfc, p_sfc, target_p)
+    return _move_level_axis(res, has_level_axis, vertical_dim)

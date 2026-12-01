@@ -22,6 +22,11 @@ def _skip_api_items(app, what, name, obj, skip, options):
         "earthkit.meteo.version",
         "earthkit.meteo.utils",
         "earthkit.meteo.vertical.array.monotonic",
+        # helpers of the multi-column FieldList functions, imported from the private module
+        # earthkit.meteo.vertical.fieldlist.multicolumn
+        "earthkit.meteo.vertical.fieldlist.collect",
+        "earthkit.meteo.vertical.fieldlist.column_fieldlist",
+        "earthkit.meteo.vertical.fieldlist.iter_columns",
     ]:
         skip = True
     elif what == "module" and ".array." in name:

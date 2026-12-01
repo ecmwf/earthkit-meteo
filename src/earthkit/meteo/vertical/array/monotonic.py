@@ -102,10 +102,27 @@ class MonotonicInterpolator:
             )
 
         if coord.ndim >= 2 and coord.shape[0] == nlev and all(s == 1 for s in coord.shape[1:]):
-            coord = xp.squeeze(coord, axis=1)
+            # coord varying only in the vertical, e.g. shape (nlev, 1, 1) -> (nlev,)
+            coord = xp.reshape(coord, (nlev,))
+        elif coord.ndim >= 2 and coord.shape != data.shape:
+            # coord is not data-shaped but may broadcast against data (vertical axis is first
+            # at this point, any missing axes are added right after the vertical one)
+            if coord.ndim < data.ndim:
+                coord = xp.reshape(
+                    coord,
+                    (nlev,) + (1,) * (data.ndim - coord.ndim) + tuple(coord.shape[1:]),
+                )
+            try:
+                coord = xp.broadcast_to(coord, data.shape)
+            except (ValueError, RuntimeError) as e:
+                raise ValueError(
+                    "When values and p have different shapes, p must be a scalar "
+                    f"or a 1D array, or must be broadcastable to data. {data.shape=} {coord.shape=}"
+                ) from e
 
         if target_coord.ndim >= 2 and all(s == 1 for s in target_coord.shape[1:]):
-            target_coord = xp.squeeze(target_coord, axis=1)
+            # target varying only in the vertical, e.g. shape (ntarget, 1, 1) -> (ntarget,)
+            target_coord = xp.reshape(target_coord, (target_coord.shape[0],))
 
         self.data_is_scalar = data[0].ndim == 0
         self.coord_is_scalar = coord[0].ndim == 0
@@ -147,7 +164,12 @@ class MonotonicInterpolator:
             # else:
             #     coord = xp.broadcast_to(coord, (nlev,) + data.shape[1:]).T
 
-            if not self.target_is_scalar:
+            has_aux = (aux_max_level_coord is not None and aux_max_level_data is not None) or (
+                aux_min_level_coord is not None and aux_min_level_data is not None
+            )
+
+            # the aux layers are only handled when coord has the same shape as data
+            if not self.target_is_scalar or (has_aux and data.ndim > 1):
                 coord = xp.broadcast_to(
                     xp.reshape(coord, (nlev,) + (1,) * (data.ndim - 1)),
                     (nlev,) + data.shape[1:],
@@ -178,7 +200,7 @@ class MonotonicInterpolator:
         if same_shape or not self.target_is_scalar:
             self.compute(res)
         else:
-            return self.simple_compute(res)
+            self.simple_compute(res)
 
         # move back the vertical axis to the original position
         if vertical_dim != 0 and res.ndim > 1:
