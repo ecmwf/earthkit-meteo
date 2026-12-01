@@ -21,76 +21,6 @@ from earthkit.meteo.utils.fieldlist import get_hybrid_level_parameters
 from earthkit.meteo.utils.param import FIELD_PARAMS
 
 from .. import array
-from .multicolumn import collect, column_fieldlist, iter_columns
-
-
-def _check_fields(**inputs: object) -> None:
-    """Check that the (required) inputs are a Field or a FieldList."""
-    for name, value in inputs.items():
-        if not isinstance(value, (Field, FieldList)):
-            raise ValueError(f'"{name}" must be a Field or a FieldList. Found {type(value)}.')
-
-
-def _hybrid_levels(column) -> list:
-    """Return the hybrid levels of a column as in the metadata, in ascending order."""
-    return list(column.fields.get("vertical.level"))
-
-
-def _hybrid_AB(column, A, B):
-    """Return A and B, from the arguments or the metadata of the surface pressure of the column."""
-    return get_hybrid_level_parameters(column.single_fields["sp"], column.fields, A=A, B=B)
-
-
-def _check_aux_pair(first_name: str, first, second_name: str, second) -> None:
-    """Check that two auxiliary inputs are given together."""
-    if first is not None or second is not None:
-        if first is None or second is None:
-            raise ValueError(f"Both {first_name} and {second_name} must be provided together.")
-
-
-def _check_target(target, name: str):
-    """Check a target: a Field, a FieldList or a non-empty 1D numeric array-like (or a number).
-
-    Returns the target; an array-like is returned as a numpy array.
-    """
-    if isinstance(target, (Field, FieldList)):
-        return target
-
-    arr = None
-    if target is not None:
-        try:
-            arr = np.asarray(target)
-        except ValueError:
-            arr = None
-
-    if arr is None or arr.ndim > 1 or arr.size == 0 or arr.dtype.kind not in "iuf":
-        raise ValueError(
-            f'Invalid input for "{name}". Must be a Field, a FieldList or a non-empty 1D array-like of '
-            f"numeric values. Got {type(target)}."
-        )
-    return arr
-
-
-class _TargetValues:
-    """Values and levels of the targets of a column, a target reused by consecutive columns is read once."""
-
-    def __init__(self) -> None:
-        self._last = None
-
-    def get(self, target):
-        """Return the target values, with the target axis first, and the output levels.
-
-        For a FieldList (or Field) the output levels are the first values of the target fields (and
-        not their level metadata), for any other target its values.
-        """
-        if self._last is None or self._last[0] is not target:
-            if isinstance(target, FieldList):
-                values = target.to_numpy(copy=False)
-                levels = values.reshape(len(target), -1)[:, 0]
-            else:
-                values, levels = target, target
-            self._last = (target, values, levels)
-        return self._last[1], self._last[2]
 
 
 def geopotential_height_from_geopotential(
@@ -336,31 +266,25 @@ def pressure_on_hybrid_levels(
     levels: ArrayLike | None = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     output: Literal["full", "half", "delta", "alpha"] | list | tuple = "full",
-    column_keys: list[str] | None = None,
 ) -> FieldList | tuple[FieldList, ...]:
     r"""Compute pressure and related parameters on hybrid (IFS model) levels.
-
-    ``sp`` can hold many surface pressure fields (any mix of base times, steps, ensemble
-    members, ...). The computation is done separately for each of them, i.e. for each
-    horizontal column.
 
     Parameters
     ----------
     sp: FieldList|Field
-        Surface pressure (Pa). Can be a single Field or a FieldList with any number of fields.
-        Each field defines a horizontal column and gives a result with the levels requested.
+        Surface pressure (Pa). Can be a single Field or a FieldList. If a FieldList is
+        provided, it must contain exactly one Field.
     A: ArrayLike | None, optional
         A-coefficients defining the hybrid levels. Must contain all the
         half-levels in ascending order with respect to the model level number
         (from the top of the atmosphere toward the surface). When None (default), the A
-        and B coefficients will be inferred from the metadata of each field in ``sp``. When
-        given, they are used for all the fields.
+        and B coefficients will be inferred from the metadata of the input field ``sp``.
     B: ArrayLike | None, optional
         B-coefficients defining the hybrid levels. Must contain all the
         half-levels in ascending order with respect to the model level number.
         (from the top of the atmosphere toward the surface).
         Must have the same size as ``A``. When None (default), the A and B coefficients
-        will be inferred from the metadata of each field in ``sp``.
+        will be inferred from the metadata of the input field ``sp``.
     levels: ArrayLike | None, optional
         Hybrid full-levels to return. Level numbering starts at 1 at the top
         of the atmosphere and increases towards the surface.  If None (default), all the levels are
@@ -387,11 +311,6 @@ def pressure_on_hybrid_levels(
           thickness on full-levels. See
           :func:`relative_geopotential_thickness_on_hybrid_levels` for details..
 
-    column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`) as in the other functions of the
-        FieldList API. Every field in ``sp`` is a horizontal column on its own, whatever its
-        metadata, so the keys do not change the result; vertical keys are not allowed.
-
     Returns
     -------
     FieldList|tuple[FieldList, ...]
@@ -399,16 +318,7 @@ def pressure_on_hybrid_levels(
         output type is requested, a single FieldList is returned. When
         multiple output types are requested, a tuple of FieldLists is
         returned, one for each requested output type, in the same order
-        as specified in the input. Each FieldList has the fields of the first
-        ``sp`` field first (in the order of the levels), then those of the second,
-        and so on. The metadata is copied from the corresponding ``sp`` field.
-
-    Raises
-    ------
-    ValueError
-        If ``sp`` is not a Field or a non-empty FieldList, if A and B are not given and cannot
-        be inferred from the metadata of an ``sp`` field, if ``output`` is not valid or if
-        ``column_keys`` contains a vertical key.
+        as specified in the input.
 
     See Also
     --------
@@ -449,7 +359,14 @@ def pressure_on_hybrid_levels(
     - :ref:`/tutorials/vertical/hybrid_levels_fieldlist.ipynb`
 
     """
-    _check_fields(sp=sp)
+    if isinstance(sp, FieldList):
+        if len(sp) != 1:
+            raise ValueError(f"Expected exactly one surface pressure field, but found {len(sp)}.")
+        sp = sp[0]
+    if not isinstance(sp, Field):
+        raise ValueError("Surface pressure must be a Field or a FieldList containing exactly one Field.")
+
+    A, B = get_hybrid_level_parameters(sp, A=A, B=B)
 
     if isinstance(output, str):
         output = [
@@ -471,16 +388,25 @@ def pressure_on_hybrid_levels(
         "alpha": FIELD_PARAMS.get("hybrid_alpha"),
     }
 
-    res_keys = output[:-1]  # all output types except "level"
-    results: list[list[FieldList]] = [[] for _ in res_keys]
+    def _output(template, fl_values, fl_levels, name):
+        for rv, rl in zip(fl_values, fl_levels):
+            yield template.set(
+                values=rv,
+                parameter=params[name],
+                vertical={"level": rl, "level_type": "hybrid"},
+            )
 
-    # each sp field is a column on its own
-    for col in iter_columns(sp, "sp", column_keys, single_level=True):
-        col_A, col_B = get_hybrid_level_parameters(col.template, A=A, B=B)
+    res_keys = output[:-1]  # all output types except "level"
+    results = [[] for _ in res_keys]
+
+    sp = [sp] if isinstance(sp, Field) else sp
+
+    for field in sp:
+        sp_values = field.to_numpy(copy=False)
         res_values = array.pressure_on_hybrid_levels(
-            col.data,
-            col_A,
-            col_B,
+            sp_values,
+            A,
+            B,
             levels=levels,
             alpha_top=alpha_top,
             output=output,
@@ -491,22 +417,17 @@ def pressure_on_hybrid_levels(
         res_levels = res_values[-1]
         res_values = res_values[:-1]
 
-        for i, key in enumerate(res_keys):
-            fl_levels = res_levels["half"] if key == "half" else res_levels["full"]
-            results[i].append(
-                column_fieldlist(
-                    res_values[i],
-                    col,
-                    vertical={"level_type": "hybrid"},
-                    levels=fl_levels,
-                    metadata={"parameter": params[key]},
-                )
-            )
+        for i in range(len(res_keys)):
+            if res_keys[i] in ["full", "delta", "alpha"]:
+                fl_levels = res_levels["full"]
+            elif res_keys[i] == "half":
+                fl_levels = res_levels["half"]
+            results[i].extend(_output(field, res_values[i], fl_levels, res_keys[i]))
 
     if len(results) == 1:
-        return collect(results[0])
+        return FieldList.from_fields(results[0])
     else:
-        return tuple(collect(r) for r in results)
+        return tuple(FieldList.from_fields(r) for r in results)
 
 
 def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
@@ -514,61 +435,34 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
     q: FieldList,
     alpha: FieldList,
     delta: FieldList,
-    column_keys: list[str] | None = None,
 ) -> FieldList:
     r"""Compute the geopotential thickness between the surface and hybrid full-levels from alpha and delta.
-
-    ``t`` can hold many horizontal columns (any mix of base times, steps, ensemble members,
-    ...), each of them is computed separately. A column is the set of fields that differ only
-    in their vertical level, one field for each level. By default two fields belong to the same
-    column when all their non-vertical metadata is equal (see
-    :func:`earthkit.meteo.vertical.fieldlist.vertical_integral_pressure`). ``column_keys``
-    replaces this automatic identity.
 
     Parameters
     ----------
     t: FieldList
-        Temperature on hybrid full-levels (K). Each column must have a distinct
+        Temperature on hybrid full-levels (K). Fields must correspond to a distinct
         set of levels in arbitrary order. Not
         all the levels must be present, but a contiguous level range including the bottom-most
         level must be used. E.g. if the vertical coordinate system has 137 model levels using
         only a subset of levels between e.g. 137-96 is allowed.
     q: FieldList
         Specific humidity on hybrid full-levels (kg/kg). Must have the same
-        columns and levels as ``t``, the level ordering can be different. When it holds a single
-        column it is used for every column of ``t``, otherwise each column of ``t`` is paired with
-        the column of ``q`` with the same time, ensemble, grid and experiment metadata.
+        number of fields and levels as ``t``, the level ordering can be different.
     alpha: FieldList
         Alpha parameter computed using
-        :func:`pressure_on_hybrid_levels`. Must have the same columns and
-        levels as ``t``, the level ordering can be different. Paired with the columns of ``t``
-        like ``q``.
+        :func:`pressure_on_hybrid_levels`. Must have the same number of
+        fields and levels as ``t``, the level ordering can be different.
     delta: FieldList
         Delta parameter computed using
-        :func:`pressure_on_hybrid_levels`. Must have the same columns and
-        levels as ``t``, the level ordering can be different. Paired with the columns of ``t``
-        like ``q``.
-    column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["time.step",
-        "ensemble.member"]``) identifying a column. They replace the automatic identity both for ``t``
-        and for the other inputs. Vertical keys are not allowed. When None (default) the automatic
-        identity is used.
+        :func:`pressure_on_hybrid_levels`. Must have the same number of
+        fields and levels as ``t``, the level ordering can be different.
 
     Returns
     -------
     FieldList
         Geopotential thickness (m2/s2) between the surface and hybrids
-        full-levels. The columns are in the order they first appear in ``t``. The fields of each
-        column are sorted by their hybrid level number in ascending order and their metadata is
-        copied from the first (lowest level) field of the column.
-
-    Raises
-    ------
-    ValueError
-        If an input is not a non-empty FieldList, if a column of ``t`` has duplicate levels or more
-        than one level type, if a column of ``t`` has no, or more than one, matching column in
-        another input, if the levels of the columns do not match or if ``column_keys`` contains
-        a vertical key.
+        full-levels.
 
     See Also
     --------
@@ -580,28 +474,28 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
     - :ref:`/tutorials/vertical/hybrid_levels_fieldlist.ipynb`
 
     """
-    _check_fields(q=q, alpha=alpha, delta=delta)
+    from .utils import HybridData
 
-    results = []
-    for col in iter_columns(t, "t", column_keys, profiles={"q": q, "alpha": alpha, "delta": delta}):
-        res = array.relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
-            t=col.data,
-            q=col.profiles["q"],
-            alpha=col.profiles["alpha"],
-            delta=col.profiles["delta"],
-            vertical_dim=0,
-        )
-        results.append(
-            column_fieldlist(
-                res,
-                col,
-                vertical={"level_type": "hybrid"},
-                levels=_hybrid_levels(col),
-                param_name="relative_geopotential_thickness",
-            )
-        )
+    source = HybridData()
+    source.add_t(t)
+    source.add_q(q)
+    source.add_alpha(alpha)
+    source.add_delta(delta)
+    source.check_levels()  # check that all input FieldLists have the same levels and return the levels
 
-    return collect(results)
+    t_arr = source.t.to_numpy(copy=False)
+    q_arr = source.q.to_numpy(copy=False)
+    alpha_arr = source.alpha.to_numpy(copy=False)
+    delta_arr = source.delta.to_numpy(copy=False)
+
+    res_arr = array.relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
+        t=t_arr,
+        q=q_arr,
+        alpha=alpha_arr,
+        delta=delta_arr,
+    )
+
+    return source.to_fieldlist(res_arr, template=t[0], param_name="relative_geopotential_thickness")
 
 
 def relative_geopotential_thickness_on_hybrid_levels(
@@ -611,72 +505,46 @@ def relative_geopotential_thickness_on_hybrid_levels(
     A: ArrayLike | None = None,
     B: ArrayLike | None = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
-    column_keys: list[str] | None = None,
 ) -> FieldList:
     r"""Compute the geopotential thickness between the surface and hybrid full-levels.
-
-    ``t`` can hold many horizontal columns (any mix of base times, steps, ensemble members,
-    ...), each of them is computed separately. A column is the set of fields that differ only
-    in their vertical level, one field for each level. By default two fields belong to the same
-    column when all their non-vertical metadata is equal (see
-    :func:`earthkit.meteo.vertical.fieldlist.vertical_integral_pressure`). ``column_keys``
-    replaces this automatic identity.
 
     Parameters
     ----------
     t: FieldList
-        Temperature on hybrid full-levels (K). Each column must have a
+        Temperature on hybrid full-levels (K). Fields must correspond to a
         distinct set of levels in arbitrary order. Not
         all the levels must be present, but a contiguous level range including the bottom-most
         level must be used. E.g. if the vertical coordinate system has 137 model levels using
         only a subset of levels between e.g. 137-96 is allowed.
     q: FieldList
         Specific humidity on hybrid full-levels (kg/kg). Must have the same
-        columns and levels as ``t``, the level ordering can be different. When it holds a single
-        column it is used for every column of ``t``, otherwise each column of ``t`` is paired with
-        the column of ``q`` with the same time, ensemble, grid and experiment metadata.
+        number of fields and levels as ``t``, the level ordering can be different.
     sp: FieldList|Field
-        Surface pressure (Pa). Can be a single Field or a FieldList. A single field is used for
-        every column of ``t``. Otherwise it must have exactly one field for each column of ``t``,
-        paired by the same time, ensemble, grid and experiment metadata.
+        Surface pressure (Pa). Can be a single Field or a FieldList. If a FieldList
+        is provided, it must contain exactly one Field.
     A: ArrayLike|None, optional
         A-coefficients defining the hybrid levels. Must contain all the
         half-levels in ascending order with respect to the model level number. If None,
-        the A and B coefficients will be inferred for each column from the metadata of its
-        surface pressure field ``sp`` and its temperature fields ``t`` (tried in this order).
-        When given they are used for all the columns.
+        the A and B coefficients will be inferred from the metadata of the input fields
+        ``sp``, ``t`` and ``q`` (tried in this order).
     B: ArrayLike|None, optional
         B-coefficients defining the hybrid levels. Must contain all the
         half-levels in ascending order with respect to the model level number.
         Must be defined when ``A`` is provided and have the same size as ``A``.
-        If None, the A and B coefficients will be inferred as for ``A``.
+        If None, the A and B coefficients will be inferred from the metadata of the input fields
+        ``sp``, ``t`` and ``q`` (tried in this order).
     alpha_top: {"ifs", "arpege"}, default="ifs"
         Option to initialise the alpha parameter on the top of the model
         atmosphere. See :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`
         for details.
-    column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["time.step",
-        "ensemble.member"]``) identifying a column. They replace the automatic identity both for ``t``
-        and for the other inputs. Vertical keys are not allowed. When None (default) the automatic
-        identity is used.
 
     Returns
     -------
     FieldList
         Geopotential thickness (m2/s2) between the surface and hybrid
-        full-levels. The columns are in the order they first appear in ``t``. The fields of each
-        column are sorted by
+        full-levels. The fields in the output FieldList are sorted by
         their hybrid level number in ascending order (from the top of the atmosphere
-        towards the surface) and their metadata is copied from the first (lowest level) field
-        of the column.
-
-    Raises
-    ------
-    ValueError
-        If an input is not valid (``sp`` must be a Field or a FieldList), if a column of ``t`` has
-        duplicate levels or more than one level type, if a column of ``t`` has no, or more than
-        one, matching column in ``q`` or matching field in ``sp``, if the levels of the columns
-        do not match, if A and B cannot be determined or if ``column_keys`` contains a vertical key.
+        towards the surface).
 
     See Also
     --------
@@ -695,31 +563,31 @@ def relative_geopotential_thickness_on_hybrid_levels(
     - :ref:`/tutorials/vertical/hybrid_levels_fieldlist.ipynb`
 
     """
-    _check_fields(q=q, sp=sp)
+    from .utils import HybridData
 
-    results = []
-    for col in iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"sp": sp}):
-        col_A, col_B = _hybrid_AB(col, A, B)
-        res = array.relative_geopotential_thickness_on_hybrid_levels(
-            t=col.data,
-            q=col.profiles["q"],
-            sp=col.singles["sp"],
-            A=col_A,
-            B=col_B,
-            alpha_top=alpha_top,
-            vertical_dim=0,
-        )
-        results.append(
-            column_fieldlist(
-                res,
-                col,
-                vertical={"level_type": "hybrid"},
-                levels=_hybrid_levels(col),
-                param_name="relative_geopotential_thickness",
-            )
-        )
+    source = HybridData()
+    source.add_t(t)
+    source.add_q(q)
+    source.add_sp(sp)
+    source.generate_AB(A, B)
+    source.check_levels()  # check that all input FieldLists have the same levels and return the levels
 
-    return collect(results)
+    t_arr = source.t.to_numpy(copy=False)
+    q_arr = source.q.to_numpy(copy=False)
+    sp_arr = source.sp.to_numpy(copy=False)
+    A = source.A
+    B = source.B
+
+    res_arr = array.relative_geopotential_thickness_on_hybrid_levels(
+        t=t_arr,
+        q=q_arr,
+        sp=sp_arr,
+        A=A,
+        B=B,
+        alpha_top=alpha_top,
+    )
+
+    return source.to_fieldlist(res_arr, template=t[0], param_name="relative_geopotential_thickness")
 
 
 def geopotential_on_hybrid_levels(
@@ -730,75 +598,48 @@ def geopotential_on_hybrid_levels(
     A: ArrayLike | None = None,
     B: ArrayLike | None = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
-    column_keys: list[str] | None = None,
 ) -> FieldList:
     r"""Compute geopotential on hybrid (IFS model) full-levels.
-
-    ``t`` can hold many horizontal columns (any mix of base times, steps, ensemble members,
-    ...), each of them is computed separately. A column is the set of fields that differ only
-    in their vertical level, one field for each level. By default two fields belong to the same
-    column when all their non-vertical metadata is equal (see
-    :func:`earthkit.meteo.vertical.fieldlist.vertical_integral_pressure`). ``column_keys``
-    replaces this automatic identity.
 
     Parameters
     ----------
     t: FieldList
-        Temperature on hybrid full-levels (K). Each column must have a
+        Temperature on hybrid full-levels (K). Fields must correspond to a
         distinct set of hybrid full-levels in arbitrary order. Not
         all the levels must be present, but a contiguous level range including the bottom-most
         level must be used. E.g. if the vertical coordinate system has 137 model levels using
         only a subset of levels between e.g. 137-96 is allowed.
     q: FieldList
         Specific humidity on hybrid full-levels (kg/kg). Must have the same
-        columns and levels as ``t``, the level ordering can be different. When it holds a single
-        column it is used for every column of ``t``, otherwise each column of ``t`` is paired with
-        the column of ``q`` with the same time, ensemble, grid and experiment metadata.
+        number of fields and level levels as ``t``, the level ordering can be different.
     zs: FieldList|Field
-        Surface geopotential (m2/s2). Can be a single Field or a FieldList. A single field is
-        used for every column of ``t``. Otherwise it must have exactly one field for each column
-        of ``t``, paired by the same time, ensemble, grid and experiment metadata.
+        Surface geopotential (m2/s2). Can be a single Field or a FieldList. If a FieldList
+        is provided, it must contain exactly one Field.
     sp: FieldList|Field
-        Surface pressure (Pa). Can be a single Field or a FieldList. Paired with the columns of
-        ``t`` like ``zs``.
+        Surface pressure (Pa). Can be a single Field or a FieldList. If a FieldList
+        is provided, it must contain exactly one Field.
     A: ArrayLike|None, optional
         A-coefficients defining the hybrid levels. Must contain all the
         half-levels in ascending order with respect to the model level number.
-        When None, the A and B coefficients will be inferred for each column from the metadata of
-        its surface pressure field ``sp`` and its temperature fields ``t`` (tried in this order).
-        When given they are used for all the columns.
+        When None, the A and B coefficients will be inferred from the metadata of the input fields
+        ``sp``, ``zs``, ``t`` and ``q`` (tried in this order).
     B: ArrayLike| None, optional
         B-coefficients defining the hybrid levels. Must contain all the
         half-levels in ascending order with respect to the model level number.
         Must be defined when ``A`` is provided and have the same size as ``A``.
-        When None, the A and B coefficients will be inferred as for ``A``.
+        When None, the A and B coefficients will be inferred from the metadata of the input fields
+        ``sp``, ``zs``, ``t`` and ``q`` (tried in this order).
     alpha_top: {"ifs", "arpege"}, default="ifs"
         Option to initialise the alpha parameter on the top of the model
         atmosphere. See :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`
         for details.
-    column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["time.step",
-        "ensemble.member"]``) identifying a column. They replace the automatic identity both for ``t``
-        and for the other inputs. Vertical keys are not allowed. When None (default) the automatic
-        identity is used.
 
     Returns
     -------
     FieldList
-        Geopotential (m2/s2) on hybrid full-levels. The columns are in the order they first
-        appear in ``t``. The fields of each column are sorted by
+        Geopotential (m2/s2) on hybrid full-levels. The fields in the output FieldList are sorted by
         their hybrid level number in ascending order (from the top of the atmosphere
-        towards the surface) and their metadata is copied from the first (lowest level) field
-        of the column.
-
-    Raises
-    ------
-    ValueError
-        If an input is not valid (``zs`` and ``sp`` must be a Field or a FieldList), if a column
-        of ``t`` has duplicate levels or more than one level type, if a column of ``t`` has no, or
-        more than one, matching column in ``q`` or matching field in ``zs`` or ``sp``, if the
-        levels of the columns do not match, if A and B cannot be determined or if ``column_keys``
-        contains a vertical key.
+        towards the surface).
 
     See Also
     --------
@@ -816,32 +657,26 @@ def geopotential_on_hybrid_levels(
     - :ref:`/tutorials/vertical/hybrid_levels_fieldlist.ipynb`
 
     """
-    _check_fields(q=q, zs=zs, sp=sp)
+    from .utils import HybridData
 
-    results = []
-    for col in iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"zs": zs, "sp": sp}):
-        col_A, col_B = _hybrid_AB(col, A, B)
-        res = array.geopotential_on_hybrid_levels(
-            col.data,
-            col.profiles["q"],
-            col.singles["zs"],
-            col.singles["sp"],
-            A=col_A,
-            B=col_B,
-            alpha_top=alpha_top,
-            vertical_dim=0,
-        )
-        results.append(
-            column_fieldlist(
-                res,
-                col,
-                vertical={"level_type": "hybrid"},
-                levels=_hybrid_levels(col),
-                param_name="geopotential",
-            )
-        )
+    source = HybridData()
+    source.add_sp(sp)
+    source.add_zs(zs)
+    source.add_t(t)
+    source.add_q(q)
+    source.generate_AB(A, B)
+    source.check_levels()  # check that all input FieldLists have the same levels and return the levels
 
-    return collect(results)
+    t_arr = source.t.to_numpy(copy=False)
+    q_arr = source.q.to_numpy(copy=False)
+    zs_arr = source.zs.to_numpy(copy=False)
+    sp_arr = source.sp.to_numpy(copy=False)
+    A = source.A
+    B = source.B
+
+    res = array.geopotential_on_hybrid_levels(t_arr, q_arr, zs_arr, sp_arr, A=A, B=B, alpha_top=alpha_top)
+
+    return source.to_fieldlist(res, template=t[0], param_name="geopotential")
 
 
 def height_on_hybrid_levels(
@@ -854,49 +689,38 @@ def height_on_hybrid_levels(
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     h_type: Literal["geometric", "geopotential"] = "geometric",
     h_reference: Literal["ground", "sea"] = "ground",
-    column_keys: list[str] | None = None,
 ) -> FieldList:
     r"""Compute the height on hybrid (IFS model) full-levels.
-
-    ``t`` can hold many horizontal columns (any mix of base times, steps, ensemble members,
-    ...), each of them is computed separately. A column is the set of fields that differ only
-    in their vertical level, one field for each level. By default two fields belong to the same
-    column when all their non-vertical metadata is equal (see
-    :func:`earthkit.meteo.vertical.fieldlist.vertical_integral_pressure`). ``column_keys``
-    replaces this automatic identity.
 
     Parameters
     ----------
     t: FieldList
-        Temperature on hybrid full-levels (K). Each column must have a
+        Temperature on hybrid full-levels (K). Fields must correspond to a
         distinct set of hybrid full-levels in arbitrary order. Not
         all the levels must be present, but a contiguous level range including the bottom-most
         level must be used. E.g. if the vertical coordinate system has 137 model levels using
         only a subset of levels between e.g. 137-96 is allowed.
     q: FieldList
         Specific humidity on hybrid full-levels (kg/kg). Must have the same
-        columns and levels as ``t``, the level ordering can be different. When it holds a single
-        column it is used for every column of ``t``, otherwise each column of ``t`` is paired with
-        the column of ``q`` with the same time, ensemble, grid and experiment metadata.
+        number of fields and levels as ``t``, the level ordering can be different.
     zs: FieldList|Field
-        Surface geopotential (m2/s2). Can be a single Field or a FieldList. A single field is
-        used for every column of ``t``. Otherwise it must have exactly one field for each column
-        of ``t``, paired by the same time, ensemble, grid and experiment metadata.
+        Surface geopotential (m2/s2). Can be a single Field or a FieldList. If a FieldList
+        is provided, it must contain exactly one Field.
         Not used when ``h_type`` is ``"geopotential"`` and ``h_reference`` is ``"ground"``.
     sp: FieldList|Field
-        Surface pressure (Pa). Can be a single Field or a FieldList. Paired with the columns of
-        ``t`` like ``zs``.
+        Surface pressure (Pa). Can be a single Field or a FieldList. If a FieldList
+        is provided, it must contain exactly one Field.
     A: ArrayLike|None, optional
         A-coefficients defining the hybrid levels. Must contain all the
         half-levels in ascending order with respect to the model level number.
-        When None, the A and B coefficients will be inferred for each column from the metadata of
-        its surface pressure field ``sp`` and its temperature fields ``t`` (tried in this order).
-        When given they are used for all the columns.
+        When None, the A and B coefficients will be inferred from the metadata of the input fields
+        ``sp``, ``zs``, ``t`` and ``q`` (tried in this order).
     B: ArrayLike|None, optional
         B-coefficients defining the hybrid levels. Must contain all the
         half-levels in ascending order with respect to the model level number.
         Must be defined when ``A`` is provided and have the same size as ``A``. When None, the
-        A and B coefficients will be inferred as for ``A``.
+        A and B coefficients will be inferred from the metadata of the input fields
+        ``sp``, ``zs``, ``t`` and ``q`` (tried in this order).
     alpha_top: {"ifs", "arpege"}, default="ifs"
         Option to initialise the alpha parameter on the top of the model
         atmosphere. See :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`
@@ -914,30 +738,10 @@ def height_on_hybrid_levels(
         - ``"ground"``: height with respect to the ground/surface level
         - ``"sea"``: height with respect to the sea level
 
-    column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["time.step",
-        "ensemble.member"]``) identifying a column. They replace the automatic identity both for ``t``
-        and for the other inputs. Vertical keys are not allowed. When None (default) the automatic
-        identity is used.
-
     Returns
     -------
     FieldList
-        Height (m) on hybrid full-levels. The columns are in the order they first
-        appear in ``t``. The fields of each column are sorted by
-        their hybrid level number in ascending order (from the top of the atmosphere
-        towards the surface) and their metadata is copied from the first (lowest level) field
-        of the column.
-
-    Raises
-    ------
-    ValueError
-        If an input is not valid (``zs`` and ``sp`` must be a Field or a FieldList), if
-        ``h_type`` or ``h_reference`` is not valid, if a column
-        of ``t`` has duplicate levels or more than one level type, if a column of ``t`` has no, or
-        more than one, matching column in ``q`` or matching field in ``zs`` or ``sp``, if the
-        levels of the columns do not match, if A and B cannot be determined or if ``column_keys``
-        contains a vertical key.
+        Height (m) on hybrid full-levels.
 
     See Also
     --------
@@ -957,48 +761,37 @@ def height_on_hybrid_levels(
     - :ref:`/tutorials/vertical/hybrid_levels_fieldlist.ipynb`
 
     """
-    # there are no specific parameters for the geopotential height above the ground/sea
-    param_names = {
-        ("geopotential", "ground"): "geopotential_height",
-        ("geopotential", "sea"): "geopotential_height",
-        ("geometric", "ground"): "geometric_height_above_ground",
-        ("geometric", "sea"): "geometric_height_above_sea",
-    }
-    if (h_type, h_reference) not in param_names:
-        raise ValueError(
-            f"Unknown {h_type=} or {h_reference=}. Use 'geometric' or 'geopotential' for h_type "
-            "and 'ground' or 'sea' for h_reference."
-        )
-    param_name = param_names[(h_type, h_reference)]
+    from .utils import HybridData
 
-    _check_fields(q=q, zs=zs, sp=sp)
+    source = HybridData()
+    source.add_sp(sp)
+    source.add_zs(zs)
+    source.add_t(t)
+    source.add_q(q)
+    source.generate_AB(A, B)
+    source.check_levels()  # check that all input FieldLists have the same levels and return the levels
 
-    results = []
-    for col in iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"zs": zs, "sp": sp}):
-        col_A, col_B = _hybrid_AB(col, A, B)
-        res = array.height_on_hybrid_levels(
-            col.data,
-            col.profiles["q"],
-            col.singles["zs"],
-            col.singles["sp"],
-            A=col_A,
-            B=col_B,
-            alpha_top=alpha_top,
-            h_type=h_type,
-            h_reference=h_reference,
-            vertical_dim=0,
-        )
-        results.append(
-            column_fieldlist(
-                res,
-                col,
-                vertical={"level_type": "hybrid"},
-                levels=_hybrid_levels(col),
-                param_name=param_name,
-            )
-        )
+    t_arr = source.t.to_numpy(copy=False)
+    q_arr = source.q.to_numpy(copy=False)
+    zs_arr = source.zs.to_numpy(copy=False)
+    sp_arr = source.sp.to_numpy(copy=False)
+    A = source.A
+    B = source.B
 
-    return collect(results)
+    res = array.height_on_hybrid_levels(
+        t_arr, q_arr, zs_arr, sp_arr, A=A, B=B, alpha_top=alpha_top, h_type=h_type, h_reference=h_reference
+    )
+
+    if h_type == "geopotential" and h_reference == "ground":
+        param_name = "geopotential_height_above_ground"
+    elif h_type == "geopotential" and h_reference == "sea":
+        param_name = "geopotential_height_above_sea"
+    elif h_type == "geometric" and h_reference == "ground":
+        param_name = "geometric_height_above_ground"
+    elif h_type == "geometric" and h_reference == "sea":
+        param_name = "geometric_height_above_sea"
+
+    return source.to_fieldlist(res, template=t[0], param_name=param_name)
 
 
 def interpolate_hybrid_to_pressure_levels(
@@ -1013,52 +806,39 @@ def interpolate_hybrid_to_pressure_levels(
     aux_bottom_p: float | FieldList | Field | None = None,
     aux_top_data: float | FieldList | Field | None = None,
     aux_top_p: float | FieldList | Field | None = None,
-    column_keys: list[str] | None = None,
 ) -> FieldList:
     r"""Interpolate data from hybrid full-levels to pressure levels.
-
-    ``data`` can hold many horizontal columns (any mix of base times, steps, ensemble members,
-    ...), each of them is computed separately. A column is the set of fields that differ only
-    in their vertical level, one field for each level. By default two fields belong to the same
-    column when all their non-vertical metadata is equal (see
-    :func:`earthkit.meteo.vertical.fieldlist.vertical_integral_pressure`). ``column_keys``
-    replaces this automatic identity.
 
     Parameters
     ----------
     data: FieldList
-        Data on hybrid full-levels to be interpolated. Each column must have a distinct
-        set of hybrid full-levels in arbitrary order. Not
+        Data on hybrid full-levels to be interpolated. Fields must correspond to a
+        distinct set of hybrid full-levels in arbitrary order. Not
         all the levels must be present, but a contiguous level range including the bottom-most
         level must be used. E.g. if the vertical coordinate system has 137 model levels using
         only a subset of levels between e.g. 137-96 is allowed.
-        Each column must have at least two fields.
+        Must have at least two fields.
     target_p: ArrayLike | FieldList | Field
         Target pressures(s) (Pa) to which ``data`` will be interpolated.
         When provided as an ArrayLike, it must be a 1D array of pressures
         each defining a constant target (a single number is also allowed in
-        this case); it is used for every column. When it is a
+        this case). When it is a
         FieldList or Field the field values themselves will provide the target pressures to the
-        corresponding grid points in ``data`` (and not the level metadata). A single field, or
-        fields with the same time, ensemble, grid and experiment metadata, are used for every
-        column. Otherwise each column of ``data`` is paired with the target fields with the same
-        time, ensemble, grid and experiment metadata, which can be any number of fields in any
-        order.
+        corresponding grid points in ``data`` (and not the level metadata).
     sp: FieldList | Field
-        Surface pressure (Pa). Can be a single Field or a FieldList. A single field is used for
-        every column of ``data``. Otherwise it must have exactly one field for each column of
-        ``data``, paired by the same time, ensemble, grid and experiment metadata.
+        Surface pressure (Pa). Can be a single Field or a FieldList. If a FieldList
+        is provided, it must contain exactly one Field.
     A: ArrayLike | None, optional
         A-coefficients defining the hybrid levels. Must contain all the
         half-levels in ascending order with respect to the model level number.
-        When None, the A and B coefficients will be inferred for each column from the metadata of
-        its surface pressure field ``sp`` and its ``data`` fields (tried in this order).
-        When given they are used for all the columns.
+        When None, the A and B coefficients will be inferred from the metadata of the input fields
+        ``sp`` and ``data`` (tried in this order).
     B: ArrayLike | None, optional
         B-coefficients defining the hybrid levels. Must contain all the
         half-levels in ascending order with respect to the model level number.
         Must be defined when ``A`` is provided and have the same size as ``A``. When None, the
-        A and B coefficients will be inferred as for ``A``.
+        A and B coefficients will be inferred from the metadata of the input fields
+        ``sp`` and ``data`` (tried in this order).
     alpha_top: {"ifs", "arpege"}, default="ifs"
         Option to initialise the alpha parameter on the top of the model
         atmosphere. See :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`
@@ -1072,44 +852,25 @@ def interpolate_hybrid_to_pressure_levels(
 
     aux_bottom_data: float | FieldList | Field | None, optional
         Auxiliary data for interpolation to targets below the bottom hybrid full-level
-        and above the level specified by ``aux_bottom_p``. Can be a number or a single Field
-        (used for every column), or a FieldList with exactly one field for each column of
-        ``data``, paired like ``sp``. Must be provided together with ``aux_bottom_p``.
+        and above the level specified by ``aux_bottom_p``. Can be a number, a single Field
+        or a FieldList containing exactly one Field.  Must be provided together with ``aux_bottom_p``.
     aux_bottom_p: float | FieldList | Field | None, optional
         Pressure(s) (Pa) of ``aux_bottom_data``. Can be a number, a single Field, or a FieldList
-        with one field for each column, paired like ``sp``.
+        containing exactly one Field.
     aux_top_data: float | FieldList | Field | None, optional
         Auxiliary data for interpolation to targets above the top hybrid full-level
-        and below the level specified by ``aux_top_p``. Can be a number or a single Field
-        (used for every column), or a FieldList with exactly one field for each column of
-        ``data``, paired like ``sp``. Must be provided together with ``aux_top_p``.
+        and below the level specified by ``aux_top_p``. Can be a number, a single Field or a
+        FieldList containing exactly one Field.  Must be provided together with ``aux_top_p``.
     aux_top_p: float | FieldList | Field | None, optional
         Pressure(s) (Pa) of ``aux_top_data``. Can be a number, a single Field, or a FieldList
-        with one field for each column, paired like ``sp``.
-    column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["time.step",
-        "ensemble.member"]``) identifying a column. They replace the automatic identity both for ``data``
-        and for the other inputs. Vertical keys are not allowed. When None (default) the automatic
-        identity is used.
+        containing exactly one Field.
 
     Returns
     -------
     FieldList
         Data interpolated to the target pressure levels. When interpolation is
         not possible for a given target pressure level, the corresponding output
-        values are set to NaN. The columns are in the order they first appear in ``data``. For
-        each column the fields are in the order of its target levels, their level type is
-        pressure and their metadata is copied from the first (lowest level) field of the column.
-
-    Raises
-    ------
-    ValueError
-        If an input is not valid (``sp`` must be a Field or a FieldList, the targets must be
-        Fields, FieldLists or 1D numeric arrays), if only one of an aux data and coordinate pair
-        is given, if a column of ``data`` has duplicate levels or more than one level type, if
-        a column of ``data`` has no, or more than one, matching field in ``sp`` or an aux input
-        (or no matching targets), if the levels of the columns do not match, if A and B cannot be
-        determined or if ``column_keys`` contains a vertical key.
+        values are set to NaN.
 
     See Also
     --------
@@ -1121,10 +882,36 @@ def interpolate_hybrid_to_pressure_levels(
     - :ref:`/tutorials/vertical/interpolate_hybrid_to_pl_fieldlist.ipynb`
 
     """
-    _check_aux_pair("aux_bottom_data", aux_bottom_data, "aux_bottom_p", aux_bottom_p)
-    _check_aux_pair("aux_top_data", aux_top_data, "aux_top_p", aux_top_p)
-    _check_fields(sp=sp)
-    target_p = _check_target(target_p, "target_p")
+    from .utils import HybridData, SingleVariable, TargetVariable, to_resulting_fieldlist
+
+    if aux_bottom_data is not None or aux_bottom_p is not None:
+        if aux_bottom_data is None or aux_bottom_p is None:
+            raise ValueError("Both aux_bottom_data and aux_bottom_p must be provided together.")
+
+    if aux_top_data is not None or aux_top_p is not None:
+        if aux_top_data is None or aux_top_p is None:
+            raise ValueError("Both aux_top_data and aux_top_p must be provided together.")
+
+    # prepare input data
+    source = HybridData()
+    source.add_sp(sp)
+    source.add_profile(key="data", fl=data)
+    source.generate_AB(A, B)
+    source.check_levels()  # check that all input FieldLists have the same levels and return the levels
+
+    # prepare target data
+    target = TargetVariable.build(
+        key="target_coord",
+        fl=target_p,
+    )
+
+    # get arrays
+    data_arr = source.data.to_numpy(copy=False)
+    sp_arr = source.sp.to_numpy(copy=False)
+    A = source.A
+    B = source.B
+
+    target_p_arr = target.fl.to_numpy(copy=False)
 
     aux = {
         "aux_bottom_data": aux_bottom_data,
@@ -1132,26 +919,25 @@ def interpolate_hybrid_to_pressure_levels(
         "aux_top_data": aux_top_data,
         "aux_top_p": aux_top_p,
     }
+    for key in aux:
+        if aux[key] is not None:
+            v = SingleVariable.build(key=key, fl=aux[key], fl_template=source.sp).fl.to_numpy(copy=False)
+            aux[key] = v
 
-    targets = _TargetValues()
-    results = []
-    for col in iter_columns(data, "data", column_keys, singles={"sp": sp, **aux}, targets={"target_p": target_p}):
-        col_A, col_B = _hybrid_AB(col, A, B)
-        target_values, target_levels = targets.get(col.targets["target_p"])
-        res = array.interpolate_hybrid_to_pressure_levels(
-            col.data,
-            target_values,
-            col.singles["sp"],
-            A=col_A,
-            B=col_B,
-            alpha_top=alpha_top,
-            interpolation=interpolation,
-            **{key: col.singles[key] for key in aux},
-            vertical_dim=0,
-        )
-        results.append(column_fieldlist(res, col, vertical={"level_type": "pressure"}, levels=target_levels))
+    res_arr = array.interpolate_hybrid_to_pressure_levels(
+        data_arr,
+        target_p_arr,
+        sp_arr,
+        A=A,
+        B=B,
+        alpha_top=alpha_top,
+        interpolation=interpolation,
+        **aux,
+        vertical_dim=0,
+    )
 
-    return collect(results)
+    levels = target.first_field_values()
+    return to_resulting_fieldlist(res_arr, template=data[0], levels=levels, vertical={"level_type": "pressure"})
 
 
 def interpolate_hybrid_to_height_levels(
@@ -1171,65 +957,50 @@ def interpolate_hybrid_to_height_levels(
     aux_bottom_h: float | FieldList | Field | None = None,
     aux_top_data: float | FieldList | Field | None = None,
     aux_top_h: float | FieldList | Field | None = None,
-    column_keys: list[str] | None = None,
 ) -> FieldList:
     r"""Interpolate data from hybrid full-levels to height levels.
-
-    ``data`` can hold many horizontal columns (any mix of base times, steps, ensemble members,
-    ...), each of them is computed separately. A column is the set of fields that differ only
-    in their vertical level, one field for each level. By default two fields belong to the same
-    column when all their non-vertical metadata is equal (see
-    :func:`earthkit.meteo.vertical.fieldlist.vertical_integral_pressure`). ``column_keys``
-    replaces this automatic identity.
 
     Parameters
     ----------
     data: FieldList
-        Data to be interpolated. Each column must have a
+        Data to be interpolated. Fields must correspond to a
         distinct set of hybrid full-levels in arbitrary order.
         Not all the levels must be present, but a contiguous level range including the bottom-most
         level must be used. E.g. if the vertical coordinate system has 137 model levels using
         only a subset of levels between e.g. 137-96 is allowed.
-        Each column must have at least two fields.
+        Must have at least two fields.
     target_h: ArrayLike | FieldList | Field
         Target height(s) (m) to which ``data`` will be interpolated.
         When provided as an ArrayLike, it must be a 1D array of heights
         each defining a constant target (a single number is also allowed in
-        this case); it is used for every column. When it is a
+        this case). When it is a
         FieldList or Field the field values themselves will provide the target heights to the
-        corresponding grid points in ``data`` (and not the level metadata). A single field, or
-        fields with the same time, ensemble, grid and experiment metadata, are used for every
-        column. Otherwise each column of ``data`` is paired with the target fields with the same
-        time, ensemble, grid and experiment metadata, which can be any number of fields in any
-        order. The type and reference of the height are defined by ``h_type`` and ``h_reference``.
+        corresponding grid points in ``data`` (and not the level metadata). The type
+        and reference of the height are defined by ``h_type`` and ``h_reference``.
     t: FieldList
-        Temperature on hybrid full-levels (K). Must have the same columns and levels as ``data``,
-        the level ordering can be different. When it holds a single column it is used for every
-        column of ``data``, otherwise each column of ``data`` is paired with the column of ``t``
-        with the same time, ensemble, grid and experiment metadata.
+        Temperature on hybrid full-levels (K). Must have the same number of
+        fields and levels as ``data``, the level ordering can be different.
     q: FieldList
-        Specific humidity on hybrid full-levels (kg/kg). Must have the same columns and levels as
-        ``data``, the level ordering can be different. Paired with the columns of ``data`` like ``t``.
-    zs: FieldList|Field
-        Surface geopotential (m2/s2). Can be a single Field or a FieldList. A single field is used
-        for every column of ``data``. Otherwise it must have exactly one field for each column of
-        ``data``, paired by the same time, ensemble, grid and experiment metadata.
-        Must be given even when it is not used (``h_type`` is "geopotential" and ``h_reference``
-        is "ground").
+        Specific humidity on hybrid full-levels (kg/kg). Must have the same
+        number of fields and levels as ``data``, the level ordering can be different.
+    zs: FieldList|Field|None
+        Surface geopotential (m2/s2). Can be a single Field or a FieldList. If a FieldList
+        is provided, it must contain exactly one Field. Not used  when ``h_type`` is
+        "geopotential" and ``h_reference`` is "ground".
     sp: FieldList|Field
-        Surface pressure (Pa). Can be a single Field or a FieldList. Paired with the columns of
-        ``data`` like ``zs``.
+        Surface pressure (Pa). Can be a single Field or a FieldList. If a FieldList
+        is provided, it must contain exactly one Field.
     A: ArrayLike | None, optional
         A-coefficients defining the hybrid levels. Must contain all the
         half-levels in ascending order with respect to the model level number. When None,
-        the A and B coefficients will be inferred for each column from the metadata of its
-        surface pressure field ``sp`` and its ``data`` fields (tried in this order).
-        When given they are used for all the columns.
+        the A and B coefficients will be inferred from the metadata of the input fields
+        ``sp``, ``zs``, ``t`` and ``q`` (tried in this order).
     B: ArrayLike | None, optional
         B-coefficients defining the hybrid levels. Must contain all the
         half-levels in ascending order with respect to the model level number.
         Must be defined when ``A`` is provided and have the same size as ``A``. When None, the
-        A and B coefficients will be inferred as for ``A``.
+        A and B coefficients will be inferred from the metadata of the input fields
+        ``sp``, ``zs``, ``t`` and ``q`` (tried in this order).
     alpha_top: {"ifs", "arpege"}, default="ifs"
         Option to initialise the alpha parameter on the top of the model
         atmosphere. See :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`
@@ -1256,46 +1027,25 @@ def interpolate_hybrid_to_height_levels(
 
     aux_bottom_data: float|FieldList|Field|None, optional
         Auxiliary data for interpolation to heights between the bottom hybrid full-level
-        and ``aux_bottom_h``. Can be a number or a single Field (used for every column), or a
-        FieldList with exactly one field for each column of ``data``, paired like ``sp``.
+        and ``aux_bottom_h``. Can be a number, a single Field or a FieldList containing exactly one Field.
         Must be provided together with ``aux_bottom_h``.
     aux_bottom_h: float|FieldList|Field|None, optional
-        Heights (m) of ``aux_bottom_data``. Can be a number, a single Field or a FieldList with
-        one field for each column, paired like ``sp``.
+        Heights (m) of ``aux_bottom_data``. Can be a number, a single Field or a FieldList
+        containing exactly one Field.
     aux_top_data: float|FieldList|Field|None, optional
         Auxiliary data for interpolation to heights above the top hybrid full-level
-        and below ``aux_top_h``. Can be a number or a single Field (used for every column), or a
-        FieldList with exactly one field for each column of ``data``, paired like ``sp``.
-        Must be provided together with ``aux_top_h``.
+        and below ``aux_top_h``. Can be a number, a single Field or a FieldList containing
+        exactly one Field. Must be provided together with ``aux_top_h``.
     aux_top_h: float|FieldList|Field|None, optional
-        Heights (m) of ``aux_top_data``. Can be a number, a single Field or a FieldList with
-        one field for each column, paired like ``sp``.
-    column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["time.step",
-        "ensemble.member"]``) identifying a column. They replace the automatic identity both for ``data``
-        and for the other inputs. Vertical keys are not allowed. When None (default) the automatic
-        identity is used.
+        Heights (m) of ``aux_top_data``. Can be a number, a single Field or a FieldList
+        containing exactly one Field.
 
     Returns
     -------
     FieldList
         Data interpolated to the target height levels. When interpolation is
         not possible for a given target height level, the corresponding output
-        values are set to NaN. The columns are in the order they first appear in ``data``. For
-        each column the fields are in the order of its target levels, their level type is
-        height above ground level (``h_reference`` is "ground") or above mean sea level and their
-        metadata is copied from the first (lowest level) field of the column.
-
-    Raises
-    ------
-    ValueError
-        If an input is not valid (``zs`` and ``sp`` must be a Field or a FieldList, the targets
-        must be Fields, FieldLists or 1D numeric arrays), if only one of an aux data and
-        coordinate pair is given, if a column of ``data`` has duplicate levels or more than one
-        level type, if a column of ``data`` has no, or more than one, matching column in ``t`` or
-        ``q``, matching field in ``zs``, ``sp`` or an aux input (or no matching targets), if the
-        levels of the columns do not match, if A and B cannot be determined or if ``column_keys``
-        contains a vertical key.
+        values are set to NaN.
 
     See Also
     --------
@@ -1308,15 +1058,42 @@ def interpolate_hybrid_to_height_levels(
     - :ref:`/tutorials/vertical/interpolate_hybrid_to_hl_fieldlist.ipynb`
 
     """
-    _check_aux_pair("aux_bottom_data", aux_bottom_data, "aux_bottom_h", aux_bottom_h)
-    _check_aux_pair("aux_top_data", aux_top_data, "aux_top_h", aux_top_h)
-    _check_fields(t=t, q=q, zs=zs, sp=sp)
-    target_h = _check_target(target_h, "target_h")
+    from .utils import HybridData, SingleVariable, TargetVariable, to_resulting_fieldlist
 
-    if h_reference == "ground":
-        vertical = {"level_type": "height_above_ground_level"}
-    else:
-        vertical = {"level_type": "height_above_mean_sea_level"}
+    if aux_bottom_data is not None or aux_bottom_h is not None:
+        if aux_bottom_data is None or aux_bottom_h is None:
+            raise ValueError("Both aux_bottom_data and aux_bottom_h must be provided together.")
+
+    if aux_top_data is not None or aux_top_h is not None:
+        if aux_top_data is None or aux_top_h is None:
+            raise ValueError("Both aux_top_data and aux_top_h must be provided together.")
+
+    # prepare input data
+    source = HybridData()
+    source.add_sp(sp)
+    source.add_zs(zs)
+    source.add_t(t)
+    source.add_q(q)
+    source.add_profile(key="data", fl=data)
+    source.generate_AB(A, B)
+    source.check_levels()  # check that all input FieldLists have the same levels and return the levels
+
+    # prepare target
+    target = TargetVariable.build(
+        key="target_coord",
+        fl=target_h,
+    )
+
+    # get arrays
+    data_arr = source.data.to_numpy(copy=False)
+    t_arr = source.t.to_numpy(copy=False)
+    q_arr = source.q.to_numpy(copy=False)
+    zs_arr = source.zs.to_numpy(copy=False)
+    sp_arr = source.sp.to_numpy(copy=False)
+    A = source.A
+    B = source.B
+
+    target_h_arr = target.fl.to_numpy(copy=False)
 
     aux = {
         "aux_bottom_data": aux_bottom_data,
@@ -1324,38 +1101,35 @@ def interpolate_hybrid_to_height_levels(
         "aux_top_data": aux_top_data,
         "aux_top_h": aux_top_h,
     }
+    for key in aux:
+        if aux[key] is not None:
+            v = SingleVariable.build(key=key, fl=aux[key], fl_template=source.sp).fl.to_numpy(copy=False)
+            aux[key] = v
 
-    targets = _TargetValues()
-    results = []
-    for col in iter_columns(
-        data,
-        "data",
-        column_keys,
-        profiles={"t": t, "q": q},
-        singles={"zs": zs, "sp": sp, **aux},
-        targets={"target_h": target_h},
-    ):
-        col_A, col_B = _hybrid_AB(col, A, B)
-        target_values, target_levels = targets.get(col.targets["target_h"])
-        res = array.interpolate_hybrid_to_height_levels(
-            col.data,
-            target_values,
-            col.profiles["t"],
-            col.profiles["q"],
-            col.singles["zs"],
-            col.singles["sp"],
-            col_A,
-            col_B,
-            alpha_top=alpha_top,
-            interpolation=interpolation,
-            h_type=h_type,
-            h_reference=h_reference,
-            **{key: col.singles[key] for key in aux},
-            vertical_dim=0,
-        )
-        results.append(column_fieldlist(res, col, vertical=vertical, levels=target_levels))
+    res_arr = array.interpolate_hybrid_to_height_levels(
+        data_arr,
+        target_h_arr,
+        t_arr,
+        q_arr,
+        zs_arr,
+        sp_arr,
+        A,
+        B,
+        alpha_top=alpha_top,
+        interpolation=interpolation,
+        h_type=h_type,
+        h_reference=h_reference,
+        **aux,
+        vertical_dim=0,
+    )
 
-    return collect(results)
+    if h_reference == "ground":
+        vertical = {"level_type": "height_above_ground_level"}
+    else:
+        vertical = {"level_type": "height_above_mean_sea_level"}
+
+    levels = target.first_field_values()
+    return to_resulting_fieldlist(res_arr, template=data[0], levels=levels, vertical=vertical)
 
 
 def interpolate_pressure_to_height_levels(
@@ -1370,41 +1144,23 @@ def interpolate_pressure_to_height_levels(
     aux_bottom_h: float | FieldList | Field | None = None,
     aux_top_data: float | FieldList | Field | None = None,
     aux_top_h: float | FieldList | Field | None = None,
-    column_keys: list[str] | None = None,
 ) -> FieldList:
     r"""Interpolate data from pressure levels to height levels.
-
-    ``data`` can hold many horizontal columns (any mix of base times, steps, ensemble members,
-    ...), each of them is computed separately. A column is the set of fields that differ only
-    in their vertical level, one field for each level. By default two fields belong to the same
-    column when all their non-vertical metadata is equal (see
-    :func:`earthkit.meteo.vertical.fieldlist.vertical_integral_pressure`). ``column_keys``
-    replaces this automatic identity.
 
     Parameters
     ----------
     data: FieldList
-        Data on pressure levels to be interpolated. Each column must have a
-        distinct set of pressure levels in arbitrary order. Each column must have at least
-        two fields.
+        Data on pressure levels to be interpolated. Fields must correspond to a
+        distinct set of pressure levels in arbitrary order. Must have at least two fields.
     target_h: ArrayLike | FieldList | Field
         Target height levels (m). The type and reference of the height are
-        defined by ``h_type`` and ``h_reference``. An ArrayLike (a 1D array or a single
-        number) is used for every column. When it is a FieldList or Field the field values
-        themselves will provide the target heights to the corresponding grid points in ``data``
-        (and not the level metadata). A single field, or fields with the same time, ensemble,
-        grid and experiment metadata, are used for every column. Otherwise each column of ``data``
-        is paired with the target fields with the same time, ensemble, grid and experiment
-        metadata, which can be any number of fields in any order.
+        defined by ``h_type`` and ``h_reference``.
     z: FieldList
-        Geopotential (m2/s2) on the same pressure levels as ``data``. Must have the same columns
-        and levels as ``data``, the level ordering can be different. When it holds a single column
-        it is used for every column of ``data``, otherwise each column of ``data`` is paired with
-        the column of ``z`` with the same time, ensemble, grid and experiment metadata.
+        Geopotential (m2/s2) on the same pressure levels as ``data``. The number of fields
+        and levels must be the same as in ``data``, but the level ordering can be different.
     zs: FieldList|Field|None, optional
-        Surface geopotential (m2/s2). Can be a single Field or a FieldList. A single field is
-        used for every column of ``data``. Otherwise it must have exactly one field for each
-        column of ``data``, paired by the same time, ensemble, grid and experiment metadata.
+        Surface geopotential (m2/s2). Can be a single Field or a FieldList. If a FieldList
+        is provided, it must contain exactly one Field.
         Only used when ``h_reference`` is "ground".
     h_type: {"geometric", "geopotential"}, default="geometric"
         Type of height to compute. Default is ``"geometric"``. Possible values:
@@ -1427,44 +1183,20 @@ def interpolate_pressure_to_height_levels(
         - ``"nearest"``: nearest level interpolation
 
     aux_bottom_data: float | FieldList | Field | None
-        Auxiliary data for interpolation below the bottom pressure level. Can be a number or a
-        single Field (used for every column), or a FieldList with exactly one field for each column
-        of ``data``, paired like ``zs``. Must be provided together with ``aux_bottom_h``.
+        Auxiliary data for interpolation below the bottom pressure level.
     aux_bottom_h: float | FieldList | Field | None, optional
-        Heights (m) of ``aux_bottom_data``. Can be a number, a single Field or a FieldList with
-        one field for each column, paired like ``zs``.
+        Heights (m) of ``aux_bottom_data``.
     aux_top_data: float | FieldList | Field | None, optional
-        Auxiliary data for interpolation above the top pressure level. Can be a number or a
-        single Field (used for every column), or a FieldList with exactly one field for each column
-        of ``data``, paired like ``zs``. Must be provided together with ``aux_top_h``.
+        Auxiliary data for interpolation above the top pressure level.
     aux_top_h: float | FieldList | Field | None, optional
-        Heights (m) of ``aux_top_data``. Can be a number, a single Field or a FieldList with
-        one field for each column, paired like ``zs``.
-    column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["time.step",
-        "ensemble.member"]``) identifying a column. They replace the automatic identity both for ``data``
-        and for the other inputs. Vertical keys are not allowed. When None (default) the automatic
-        identity is used.
+        Heights (m) of ``aux_top_data``.
 
     Returns
     -------
     FieldList
         Data interpolated to the target height levels. When interpolation is
         not possible for a given target height level, the corresponding output
-        values are set to NaN. The columns are in the order they first appear in ``data``. For
-        each column the fields are in the order of its target levels, their level type is
-        height above ground level (``h_reference`` is "ground") or above mean sea level and their
-        metadata is copied from the first (lowest level) field of the column.
-
-    Raises
-    ------
-    ValueError
-        If an input is not valid (``z`` must be a Field or a FieldList, the targets must be
-        Fields, FieldLists or 1D numeric arrays), if only one of an aux data and coordinate pair
-        is given, if a column of ``data`` has duplicate levels or more than one level type, if a
-        column of ``data`` has no, or more than one, matching column in ``z``, matching field in
-        ``zs`` or an aux input (or no matching targets), if the levels of the columns do not
-        match or if ``column_keys`` contains a vertical key.
+        values are set to NaN.
 
     See Also
     --------
@@ -1476,15 +1208,36 @@ def interpolate_pressure_to_height_levels(
     - :ref:`/tutorials/vertical/interpolate_pl_to_hl_fieldlist.ipynb`
 
     """
-    _check_aux_pair("aux_bottom_data", aux_bottom_data, "aux_bottom_h", aux_bottom_h)
-    _check_aux_pair("aux_top_data", aux_top_data, "aux_top_h", aux_top_h)
-    _check_fields(z=z)
-    target_h = _check_target(target_h, "target_h")
+    from .utils import MonotonicData, SingleVariable, TargetVariable, to_resulting_fieldlist
 
-    if h_reference == "ground":
-        vertical = {"level_type": "height_above_ground_level"}
-    else:
-        vertical = {"level_type": "height_above_mean_sea_level"}
+    if aux_bottom_data is not None or aux_bottom_h is not None:
+        if aux_bottom_data is None or aux_bottom_h is None:
+            raise ValueError("Both aux_bottom_data and aux_bottom_h must be provided together.")
+
+    if aux_top_data is not None or aux_top_h is not None:
+        if aux_top_data is None or aux_top_h is None:
+            raise ValueError("Both aux_top_data and aux_top_h must be provided together.")
+
+    # prepare input data
+    source = MonotonicData(level_type="pressure", sort="ascending")
+    if zs is not None:
+        source.add_single(key="zs", name="Surface geopotential", fl=zs)
+    source.add_profile(key="data", name="Data", fl=data)
+    source.add_profile(key="z", name="Geopotential", fl=z)
+    source.check_levels()  # check that all input FieldLists have the same levels and return the levels
+
+    # prepare target
+    target = TargetVariable.build(
+        key="target_coord",
+        fl=target_h,
+    )
+
+    # get arrays
+    data_arr = source.data.to_numpy(copy=False)
+    z_arr = source.z.to_numpy(copy=False)
+    zs_arr = source.zs.to_numpy(copy=False) if zs is not None else None
+
+    target_h_arr = target.fl.to_numpy(copy=False)
 
     aux = {
         "aux_bottom_data": aux_bottom_data,
@@ -1492,32 +1245,31 @@ def interpolate_pressure_to_height_levels(
         "aux_top_data": aux_top_data,
         "aux_top_h": aux_top_h,
     }
+    aux_template = source.data[0]
+    for key in aux:
+        if aux[key] is not None:
+            v = SingleVariable.build(key=key, fl=aux[key], fl_template=aux_template).fl.to_numpy(copy=False)
+            aux[key] = v
 
-    targets = _TargetValues()
-    results = []
-    for col in iter_columns(
-        data,
-        "data",
-        column_keys,
-        profiles={"z": z},
-        singles={"zs": zs, **aux},
-        targets={"target_h": target_h},
-    ):
-        target_values, target_levels = targets.get(col.targets["target_h"])
-        res = array.interpolate_pressure_to_height_levels(
-            col.data,
-            target_values,
-            col.profiles["z"],
-            zs=col.singles["zs"],
-            h_type=h_type,
-            h_reference=h_reference,
-            interpolation=interpolation,
-            **{key: col.singles[key] for key in aux},
-            vertical_dim=0,
-        )
-        results.append(column_fieldlist(res, col, vertical=vertical, levels=target_levels))
+    res_arr = array.interpolate_pressure_to_height_levels(
+        data_arr,
+        target_h_arr,
+        z_arr,
+        zs=zs_arr,
+        h_type=h_type,
+        h_reference=h_reference,
+        interpolation=interpolation,
+        **aux,
+        vertical_dim=0,
+    )
 
-    return collect(results)
+    if h_reference == "ground":
+        vertical = {"level_type": "height_above_ground_level"}
+    else:
+        vertical = {"level_type": "height_above_mean_sea_level"}
+
+    levels = target.first_field_values()
+    return to_resulting_fieldlist(res_arr, template=data[0], levels=levels, vertical=vertical)
 
 
 def interpolate_monotonic(
@@ -1530,50 +1282,31 @@ def interpolate_monotonic(
     aux_min_level_coord: float | FieldList | Field | None = None,
     aux_max_level_data: float | FieldList | Field | None = None,
     aux_max_level_coord: float | FieldList | Field | None = None,
-    column_keys: list[str] | None = None,
 ) -> FieldList:
     r"""Interpolate data between the same type of monotonic coordinate levels.
-
-    ``data`` can hold many horizontal columns (any mix of base times, steps, ensemble members,
-    ...), each of them is computed separately. A column is the set of fields that differ only
-    in their vertical level, one field for each level. By default two fields belong to the same
-    column when all their non-vertical metadata is equal (see
-    :func:`earthkit.meteo.vertical.fieldlist.vertical_integral_pressure`). ``column_keys``
-    replaces this automatic identity.
 
     Parameters
     ----------
     data: FieldList
-        Data to be interpolated. Each column must have a distinct set of levels and at least
-        two fields.
+        Data to be interpolated. Must have at least two fields.
     coords: ArrayLike | FieldList | None
         Vertical coordinates related to ``data``. A valid value must be
-        provided. When it is a FieldList, it must have the same columns and
-        levels as ``data``, but the level ordering can be different. When it holds a single
-        column it is used for every column of ``data``, otherwise each column of ``data`` is
-        paired with the column of ``coords`` with the same time, ensemble, grid and experiment
-        metadata.
+        provided. When it is a FieldList, it must have the same number of
+        fields and levels as ``data``, but the level ordering can be different.
         The field values in ``coords`` define the vertical coordinate values for each
         corresponding field in ``data``. The level metadata
         is only used to pair up the fields in ``coords`` and ``data``.
         The vertical coordinate
         values defined in this way must be monotonic along the vertical
         axis when sorted by the level (either ascending or descending).
-        When provided as an ArrayLike, it must be a 1D array and is used for every column.
-        Its values are paired with the fields of a column sorted by their
-        level in **descending** order: the i-th value is the coordinate of the field with the
-        i-th highest level. Its size must be the number of levels of each column.
+        When provided as an ArrayLike, it must be a 1D array with each value
+        corresponding to the field at the same position in ``data``.
     target_coords: ArrayLike | FieldList | Field | None
         Target coordinate levels to which ``data`` will be interpolated. When it is a
         FieldList or Field each field value provides the coordinate values the ``data``
-        will be interpolated to. A single field, or fields with the same time, ensemble, grid
-        and experiment metadata, are used for every column. Otherwise each column of ``data``
-        is paired with the target fields with the same time, ensemble, grid and experiment
-        metadata, which can be any number of fields in any order.
-        When provided as an ArrayLike, it must be a 1D array of
+        will be interpolated to. When provided as an ArrayLike, it must be a 1D array of
         coordinate values each defining a constant target
-        level (a single number is also allowed in this case); it is used for every column.
-        The values must be of the same type of coordinate as that of ``coords``.
+        level. The values must be of the same type of coordinate as that of ``coords``.
     coord_type: str | None
         Type of the coordinate levels in ``coord`` and ``target_coords``.
         The possible values are level types supported in a Field in earthkit.data.
@@ -1588,50 +1321,30 @@ def interpolate_monotonic(
 
     aux_min_level_data: float | FieldList | Field | None, optional
         Auxiliary data for interpolation to target levels below the minimum level
-        of ``coord`` and above `aux_min_level_coord`. Can be a number or a single Field
-        (used for every column), or a FieldList with exactly one field for each column of
-        ``data``, paired by the same time, ensemble, grid and experiment metadata. Must be
-        provided together with ``aux_min_level_coord``.
-    aux_min_level_coord: float | FieldList | Field | None, optional
+        of ``coord`` and above `aux_min_level_coord`. Can be a number, a single Field or
+        a FieldList containing exactly one Field. Must be provided together
+        with ``aux_min_level_coord``.
+    aux_min_level_coord: ArrayLike | float | FieldList | Field | None, optional
         Coordinates of ``aux_min_level_data``. Can be a number, a single Field or
-        a FieldList with one field for each column, paired like ``aux_min_level_data``.
-        Must be provided together with ``aux_min_level_data``.
+        a FieldList containing exactly one Field. Must be provided together
+        with ``aux_min_level_data``.
     aux_max_level_data: float | FieldList | Field | None, optional
         Auxiliary data for interpolation to target levels above the maximum level
-        of ``coord`` and below `aux_max_level_coord`. Can be a number or a single Field
-        (used for every column), or a FieldList with exactly one field for each column of
-        ``data``, paired by the same time, ensemble, grid and experiment metadata. Must be
-        provided together with ``aux_max_level_coord``.
-    aux_max_level_coord: float | FieldList | Field | None, optional
+        of ``coord`` and below `aux_max_level_coord`. Can be a number, a single Field or
+        a FieldList containing exactly one Field. Must be provided together
+        with ``aux_max_level_coord``.
+    aux_max_level_coord: ArrayLike | float | FieldList | Field | None, optional
         Coordinates of ``aux_max_level_data``. Can be a number, a single Field or
-        a FieldList with one field for each column, paired like ``aux_max_level_data``.
-        Must be provided together with ``aux_max_level_data``.
-    column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["time.step",
-        "ensemble.member"]``) identifying a column. They replace the automatic identity both for ``data``
-        and for the other inputs. Vertical keys are not allowed. When None (default) the automatic
-        identity is used.
+        a FieldList containing exactly one Field. Must be provided together
+        with ``aux_max_level_data``.
 
     Returns
     -------
     FieldList
         Data interpolated to the target levels. When interpolation is not
         possible for a given target level, the corresponding output values
-        are set to NaN. The columns are in the order they first appear in ``data``. For
-        each column the fields are in the order of its target levels. The metadata of the output
-        fields are copied from the first (lowest level) field of the column and updated with the
-        target level type and value.
-
-    Raises
-    ------
-    ValueError
-        If ``coord_type`` is not given, if an input is not valid (``coords`` must be a FieldList,
-        a Field or a 1D numeric array, the targets must be Fields, FieldLists or 1D numeric
-        arrays), if only one of an aux data and coordinate pair is given, if a column of ``data``
-        has duplicate levels or more than one level type, if a column of ``data`` has no, or more
-        than one, matching column in ``coords``, matching field in an aux input (or no matching
-        targets), if the levels of the columns do not match, if the size of a ``coords`` array is not
-        the number of levels of a column or if ``column_keys`` contains a vertical key.
+        are set to NaN. The metadata of the output fields are copied from the
+        first field in ``data`` and updated with the target level type and value.
 
     See Also
     --------
@@ -1644,22 +1357,34 @@ def interpolate_monotonic(
     - :ref:`/tutorials/vertical/interpolate_pl_to_pl_fieldlist.ipynb`
 
     """
-    _check_aux_pair("aux_min_level_data", aux_min_level_data, "aux_min_level_coord", aux_min_level_coord)
-    _check_aux_pair("aux_max_level_data", aux_max_level_data, "aux_max_level_coord", aux_max_level_coord)
+    from .utils import MonotonicData, SingleVariable, TargetVariable, to_resulting_fieldlist
+
+    if aux_min_level_data is not None or aux_min_level_coord is not None:
+        if aux_min_level_data is None or aux_min_level_coord is None:
+            raise ValueError("Both aux_min_level_data and aux_min_level_coord must be provided together.")
+
+    if aux_max_level_data is not None or aux_max_level_coord is not None:
+        if aux_max_level_data is None or aux_max_level_coord is None:
+            raise ValueError("Both aux_max_level_data and aux_max_level_coord must be provided together.")
 
     if coord_type is None:
         raise ValueError("No coordinate type specified. Please specify coord_type explicitly.")
 
-    target_coords = _check_target(target_coords, "target_coords")
+    # prepare input data
+    source = MonotonicData(level_type=None, sort="descending")
+    source.add_profile(key="data", fl=data)
+    source.add_profile(key="coord", fl=coords, fl_template=source.data, coord=True)
 
-    # coords: the fields (a profile partner of data), the numbers of the array (the same for every
-    # column) or None (the levels of the fields)
-    coords_fields = None
-    coords_array = None
-    if isinstance(coords, (Field, FieldList)):
-        coords_fields = coords
-    elif coords is not None:
-        coords_array = _check_target(coords, "coords")
+    # prepare target
+    target = TargetVariable.build(
+        key="target_coord",
+        fl=target_coords,
+    )
+
+    # get arrays
+    data_arr = source.data.to_numpy(copy=False)
+    coord_arr = source.coord.to_numpy(copy=False)
+    target_coords_arr = target.fl.to_numpy(copy=False)
 
     aux = {
         "aux_min_level_data": aux_min_level_data,
@@ -1668,228 +1393,141 @@ def interpolate_monotonic(
         "aux_max_level_coord": aux_max_level_coord,
     }
 
-    targets = _TargetValues()
-    results = []
-    for col in iter_columns(
-        data,
-        "data",
-        column_keys,
-        profiles={"coords": coords_fields},
-        singles=aux,
-        targets={"target_coords": target_coords},
-    ):
-        # The vertical coordinate is paired with the fields in descending level order. The fields
-        # of a column are in ascending order.
-        data_values = col.data[::-1]
-        if coords_fields is not None:
-            coord_values = col.profiles["coords"][::-1]
-        elif coords_array is not None:
-            if coords_array.ndim != 1 or len(coords_array) != len(data_values):
-                raise ValueError(
-                    "Length of provided coords array does not match the number of fields in the data. "
-                    f"{coords_array.size} values provided, but the data has {len(data_values)} fields."
-                )
-            coord_values = coords_array
-        else:
-            # the levels of the fields
-            coord_values = col.levels[::-1]
-            if np.any(np.isnan(coord_values)):
-                raise ValueError("The vertical levels of the data must be numbers when coords is not given.")
-            if col.template.get("vertical.level_type") == "pressure":
-                # hPa in the metadata
-                coord_values = coord_values * 100.0
+    for key in aux:
+        if aux[key] is not None:
+            v = SingleVariable.build(key=key, fl=aux[key]).fl.to_numpy(copy=False)
+            aux[key] = v
 
-        target_values, target_levels = targets.get(col.targets["target_coords"])
-        res = array.interpolate_monotonic(
-            data_values,
-            coord_values,
-            target_values,
-            interpolation=interpolation,
-            **{key: col.singles[key] for key in aux},
-            vertical_dim=0,
-        )
-        results.append(column_fieldlist(res, col, vertical={"level_type": coord_type}, levels=target_levels))
+    res_arr = array.interpolate_monotonic(
+        data_arr,
+        coord_arr,
+        target_coords_arr,
+        interpolation=interpolation,
+        **aux,
+        vertical_dim=0,
+    )
 
-    return collect(results)
+    levels = target.first_field_values()
+    return to_resulting_fieldlist(res_arr, template=data[0], levels=levels, vertical={"level_type": coord_type})
 
 
-def _extrapolate_below_surface(
-    func,
-    param_name: str,
-    t_sfc: FieldList | Field,
-    h_sfc: FieldList | Field | float,
-    p_sfc: FieldList | Field | float,
-    target_p: ArrayLike | FieldList | Field,
-    column_keys: list[str] | None,
-) -> FieldList | Field:
-    """Apply an array extrapolation function to every field of ``t_sfc`` and every target pressure.
+def _target_pressure_vertical(target_p) -> dict:
+    """Return the vertical metadata for a single target pressure (Pa).
 
-    Every field of ``t_sfc`` is a column of its own. ``h_sfc`` and ``p_sfc`` are matched to the
-    columns by metadata, a single field or a number is used for all of them.
+    The pressure level is stored in hPa, as earthkit-data uses hPa for pressure levels.
     """
-    target_p = _check_target(target_p, "target_p")
-    # a single field and a single number: the result is a Field
-    single = isinstance(t_sfc, Field) and isinstance(target_p, np.ndarray) and target_p.ndim == 0
-
-    targets = _TargetValues()
-    results = []
-    for col in iter_columns(
-        t_sfc,
-        "t_sfc",
-        column_keys,
-        single_level=True,
-        singles={"h_sfc": h_sfc, "p_sfc": p_sfc},
-        targets={"target_p": target_p},
-    ):
-        target_values, target_levels = targets.get(col.targets["target_p"])
-        res = func(col.data, col.singles["h_sfc"], col.singles["p_sfc"], target_values)
-        results.append(
-            column_fieldlist(
-                res,
-                col,
-                vertical={"level_type": "pressure"},
-                levels=target_levels,
-                param_name=param_name,
-            )
+    if np.ndim(target_p) != 0:
+        raise ValueError(
+            "target_p must be a single value (Pa) in the fieldlist version. To extrapolate to several "
+            "pressure levels use the array (earthkit.meteo.vertical.array) or xarray "
+            "(earthkit.meteo.vertical.xarray) versions."
         )
-
-    out = collect(results)
-    return out[0] if single else out
+    return {"level_type": "pressure", "level": float(target_p) / 100.0}
 
 
 def extrapolate_temperature_to_pressure_levels_below_surface(
     t_sfc: FieldList | Field,
-    h_sfc: FieldList | Field | float,
-    p_sfc: FieldList | Field | float,
-    target_p: ArrayLike | FieldList | Field,
-    column_keys: list[str] | None = None,
+    h_sfc: FieldList | Field,
+    p_sfc: FieldList | Field,
+    target_p: float,
 ) -> FieldList | Field:
-    r"""Extrapolate temperature from the surface to pressure levels below the surface.
-
-    Every field of ``t_sfc`` is a column: the extrapolation is made for each of them to each of
-    the target pressures.
+    r"""Extrapolate temperature from the surface to a pressure level below the surface.
 
     Parameters
     ----------
     t_sfc: FieldList|Field
         Surface temperature (K).
-    h_sfc: FieldList|Field|float
-        Surface height above sea level (m). Can be a number or a single Field (used for every
-        field of ``t_sfc``), or a FieldList with exactly one field for each field of ``t_sfc``. The
-        fields are paired with ``t_sfc`` by their metadata (time, ensemble, grid and experiment
-        keys, or ``column_keys`` when given), not by their position in the FieldList.
-    p_sfc: FieldList|Field|float
-        Surface pressure (Pa). Paired with ``t_sfc`` like ``h_sfc``.
-    target_p: number | list | 1D array | FieldList | Field
-        Target pressure(s) (Pa): a number, a list or a 1D array of numbers (used for every field
-        of ``t_sfc``), or a FieldList or a Field with the values of the target pressures, paired with
-        ``t_sfc`` by metadata like ``h_sfc``. For each field of ``t_sfc`` the targets are the fields
-        paired with it, in the order of the FieldList (each of them holds the target pressure for
-        every grid point). The targets are not sorted.
-    column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["time.step",
-        "ensemble.member"]``) identifying a column. They replace the automatic identity used to pair
-        ``h_sfc``, ``p_sfc`` and ``target_p`` with ``t_sfc``. Vertical keys are not allowed. When
-        None (default) the automatic identity is used.
+    h_sfc: FieldList|Field
+        Surface height above sea level (m).
+    p_sfc: FieldList|Field
+        Surface pressure (Pa).
+    target_p: float
+        Target pressure (Pa). Must be a single value. To extrapolate to several pressure
+        levels use the array (:mod:`earthkit.meteo.vertical.array`) or xarray
+        (:mod:`earthkit.meteo.vertical.xarray`) versions.
 
     Returns
     -------
     FieldList|Field
-        Temperature (K) on the target pressures. A Field when ``t_sfc`` is a single Field and
-        ``target_p`` a single number, otherwise a FieldList. The fields are in the order the
-        fields of ``t_sfc`` first appear, and for each of them in the order of its target pressures.
-        The level type of the output is pressure, and the level is set to the target pressure
-        (stored in hPa, as earthkit-data uses hPa for pressure levels; for a FieldList target it is
-        the first value of the target field) and the parameter is set to temperature. The rest of
-        the metadata is copied from the field of ``t_sfc``.
+        Temperature (K) on ``target_p``. The result has the same type as the input
+        (FieldList or Field). The vertical metadata is set to the pressure level ``target_p``
+        (stored in hPa, as earthkit-data uses hPa for pressure levels) and the parameter is
+        set to temperature. The rest of the metadata is copied from ``t_sfc``.
 
     Raises
     ------
     ValueError
-        If an input is not valid (``target_p`` must be a number, a non-empty 1D array-like of numbers,
-        a Field or a FieldList), if a field of ``t_sfc`` has no, or more than one, matching field in
-        ``h_sfc`` or ``p_sfc`` (or no matching targets), or if ``column_keys`` contains a vertical key.
+        If ``target_p`` is not a single value.
 
     Notes
     -----
     See :func:`earthkit.meteo.vertical.array.extrapolate_temperature_to_pressure_levels_below_surface`
     for the algorithm.
     """
-    return _extrapolate_below_surface(
+    fieldlist_ufunc_kwargs = {
+        "default_variable": "temperature",
+        "vertical": _target_pressure_vertical(target_p),
+    }
+
+    return fieldlist_ufunc(
         array.extrapolate_temperature_to_pressure_levels_below_surface,
-        "temperature",
         t_sfc,
         h_sfc,
         p_sfc,
-        target_p,
-        column_keys,
+        target_p=target_p,
+        fieldlist_ufunc_kwargs=fieldlist_ufunc_kwargs,
     )
 
 
 def extrapolate_geopotential_to_pressure_levels_below_surface(
     t_sfc: FieldList | Field,
-    h_sfc: FieldList | Field | float,
-    p_sfc: FieldList | Field | float,
-    target_p: ArrayLike | FieldList | Field,
-    column_keys: list[str] | None = None,
+    h_sfc: FieldList | Field,
+    p_sfc: FieldList | Field,
+    target_p: float,
 ) -> FieldList | Field:
-    r"""Extrapolate geopotential from the surface to pressure levels below the surface.
-
-    Every field of ``t_sfc`` is a column: the extrapolation is made for each of them to each of
-    the target pressures.
+    r"""Extrapolate geopotential from the surface to a pressure level below the surface.
 
     Parameters
     ----------
     t_sfc: FieldList|Field
         Surface temperature (K).
-    h_sfc: FieldList|Field|float
-        Surface height above sea level (m). Can be a number or a single Field (used for every
-        field of ``t_sfc``), or a FieldList with exactly one field for each field of ``t_sfc``. The
-        fields are paired with ``t_sfc`` by their metadata (time, ensemble, grid and experiment
-        keys, or ``column_keys`` when given), not by their position in the FieldList.
-    p_sfc: FieldList|Field|float
-        Surface pressure (Pa). Paired with ``t_sfc`` like ``h_sfc``.
-    target_p: number | list | 1D array | FieldList | Field
-        Target pressure(s) (Pa): a number, a list or a 1D array of numbers (used for every field
-        of ``t_sfc``), or a FieldList or a Field with the values of the target pressures, paired with
-        ``t_sfc`` by metadata like ``h_sfc``. For each field of ``t_sfc`` the targets are the fields
-        paired with it, in the order of the FieldList (each of them holds the target pressure for
-        every grid point). The targets are not sorted.
-    column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["time.step",
-        "ensemble.member"]``) identifying a column. They replace the automatic identity used to pair
-        ``h_sfc``, ``p_sfc`` and ``target_p`` with ``t_sfc``. Vertical keys are not allowed. When
-        None (default) the automatic identity is used.
+    h_sfc: FieldList|Field
+        Surface height above sea level (m).
+    p_sfc: FieldList|Field
+        Surface pressure (Pa).
+    target_p: float
+        Target pressure (Pa). Must be a single value. To extrapolate to several pressure
+        levels use the array (:mod:`earthkit.meteo.vertical.array`) or xarray
+        (:mod:`earthkit.meteo.vertical.xarray`) versions.
 
     Returns
     -------
     FieldList|Field
-        Geopotential (m2/s2) on the target pressures. A Field when ``t_sfc`` is a single Field and
-        ``target_p`` a single number, otherwise a FieldList. The fields are in the order the
-        fields of ``t_sfc`` first appear, and for each of them in the order of its target pressures.
-        The level type of the output is pressure, and the level is set to the target pressure
-        (stored in hPa, as earthkit-data uses hPa for pressure levels; for a FieldList target it is
-        the first value of the target field) and the parameter is set to geopotential. The rest of
-        the metadata is copied from the field of ``t_sfc``.
+        Geopotential (m2/s2) on ``target_p``. The result has the same type as the input
+        (FieldList or Field). The vertical metadata is set to the pressure level ``target_p``
+        (stored in hPa, as earthkit-data uses hPa for pressure levels) and the parameter is
+        set to geopotential. The rest of the metadata is copied from ``t_sfc``.
 
     Raises
     ------
     ValueError
-        If an input is not valid (``target_p`` must be a number, a non-empty 1D array-like of numbers,
-        a Field or a FieldList), if a field of ``t_sfc`` has no, or more than one, matching field in
-        ``h_sfc`` or ``p_sfc`` (or no matching targets), or if ``column_keys`` contains a vertical key.
+        If ``target_p`` is not a single value.
 
     Notes
     -----
     See :func:`earthkit.meteo.vertical.array.extrapolate_geopotential_to_pressure_levels_below_surface`
     for the algorithm.
     """
-    return _extrapolate_below_surface(
+    fieldlist_ufunc_kwargs = {
+        "default_variable": "geopotential",
+        "vertical": _target_pressure_vertical(target_p),
+    }
+
+    return fieldlist_ufunc(
         array.extrapolate_geopotential_to_pressure_levels_below_surface,
-        "geopotential",
         t_sfc,
         h_sfc,
         p_sfc,
-        target_p,
-        column_keys,
+        target_p=target_p,
+        fieldlist_ufunc_kwargs=fieldlist_ufunc_kwargs,
     )

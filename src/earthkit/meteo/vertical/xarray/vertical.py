@@ -9,9 +9,6 @@
 
 from __future__ import annotations
 
-from typing import Sequence
-
-import numpy as np
 import xarray as xr
 
 from earthkit.meteo import constants
@@ -207,40 +204,8 @@ def geometric_height_from_geopotential(z: xr.DataArray, R_earth: float = constan
     })
 
 
-def _below_surface(func, t_sfc, h_sfc, p_sfc, target_p, vertical_dim):
-    """Apply ``func`` elementwise to the surface inputs and the target pressures.
-
-    A list or 1D array ``target_p`` becomes a new leading dimension ``vertical_dim`` labelled
-    with its values. A number or a DataArray is passed unchanged (xarray broadcasting).
-    """
-    levels = False
-    if not isinstance(target_p, xr.DataArray):
-        values = np.asarray(target_p)
-        if values.ndim > 1:
-            raise ValueError(
-                '"target_p" must be a number, a list, a 1D array or an xarray.DataArray. Found an array of '
-                f"shape {values.shape}: wrap it into a DataArray to give the dimensions of the target levels."
-            )
-        if values.ndim == 1:
-            for x in (t_sfc, h_sfc, p_sfc):
-                if vertical_dim in getattr(x, "dims", ()) or vertical_dim in getattr(x, "coords", ()):
-                    raise ValueError(
-                        f'"vertical_dim" ("{vertical_dim}") must not be a dimension or coordinate of the surface '
-                        "inputs when target_p is a list or a 1D array."
-                    )
-            target_p = xr.DataArray(values, dims=[vertical_dim], coords={vertical_dim: values})
-            levels = True
-
-    res = xarray_ufunc(func, t_sfc, h_sfc, p_sfc, target_p)
-    return res.transpose(vertical_dim, ...) if levels else res
-
-
 def extrapolate_temperature_to_pressure_levels_below_surface(
-    t_sfc: xr.DataArray,
-    h_sfc: xr.DataArray,
-    p_sfc: xr.DataArray,
-    target_p: xr.DataArray | float | Sequence[float] | np.ndarray,
-    vertical_dim: str = "z",
+    t_sfc: xr.DataArray, h_sfc: xr.DataArray, p_sfc: xr.DataArray, target_p: xr.DataArray | float
 ) -> xr.DataArray:
     r"""Extrapolate temperature from the surface to pressure levels below the surface.
 
@@ -252,22 +217,9 @@ def extrapolate_temperature_to_pressure_levels_below_surface(
         Surface height above sea level (m)
     p_sfc : xr.DataArray
         Surface pressure (Pa)
-    target_p : xr.DataArray | float | list | numpy.ndarray
-        Target pressure (Pa):
-
-        - a number: no vertical dimension is added.
-        - a list or a 1D array: the levels become a new dimension ``vertical_dim``, which is the
-          first dimension of the result and has the target values as coordinate. The values are
-          never matched with the dimensions of the surface inputs, even when their length is the
-          same as the size of one of them.
-        - an :class:`xarray.DataArray`: broadcast against the other inputs following xarray
-          rules, e.g. ``xr.DataArray([85000.0, 100000.0], dims="z")`` adds a ``z`` dimension.
-          ``vertical_dim`` is not used.
-
-        A numpy array with more than one dimension is not accepted: wrap it into a DataArray.
-    vertical_dim : str
-        Name of the new level dimension made from a list or 1D array ``target_p``. It must not be a
-        dimension or coordinate of the surface inputs.
+    target_p : xr.DataArray | float
+        Target pressure (Pa). Broadcast against the other inputs following xarray rules,
+        e.g. ``xr.DataArray([85000.0, 100000.0], dims="z")`` adds a ``z`` dimension.
 
     Returns
     -------
@@ -277,18 +229,14 @@ def extrapolate_temperature_to_pressure_levels_below_surface(
     See :func:`earthkit.meteo.vertical.array.extrapolate_temperature_to_pressure_levels_below_surface`
     for the algorithm.
     """
-    return _below_surface(_temperature_below_surface, t_sfc, h_sfc, p_sfc, target_p, vertical_dim).assign_attrs({
+    return xarray_ufunc(_temperature_below_surface, t_sfc, h_sfc, p_sfc, target_p).assign_attrs({
         "standard_name": "air_temperature",
         "units": "K",
     })
 
 
 def extrapolate_geopotential_to_pressure_levels_below_surface(
-    t_sfc: xr.DataArray,
-    h_sfc: xr.DataArray,
-    p_sfc: xr.DataArray,
-    target_p: xr.DataArray | float | Sequence[float] | np.ndarray,
-    vertical_dim: str = "z",
+    t_sfc: xr.DataArray, h_sfc: xr.DataArray, p_sfc: xr.DataArray, target_p: xr.DataArray | float
 ) -> xr.DataArray:
     r"""Extrapolate geopotential from the surface to pressure levels below the surface.
 
@@ -300,22 +248,9 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
         Surface height above sea level (m)
     p_sfc : xr.DataArray
         Surface pressure (Pa)
-    target_p : xr.DataArray | float | list | numpy.ndarray
-        Target pressure (Pa):
-
-        - a number: no vertical dimension is added.
-        - a list or a 1D array: the levels become a new dimension ``vertical_dim``, which is the
-          first dimension of the result and has the target values as coordinate. The values are
-          never matched with the dimensions of the surface inputs, even when their length is the
-          same as the size of one of them.
-        - an :class:`xarray.DataArray`: broadcast against the other inputs following xarray
-          rules, e.g. ``xr.DataArray([85000.0, 100000.0], dims="z")`` adds a ``z`` dimension.
-          ``vertical_dim`` is not used.
-
-        A numpy array with more than one dimension is not accepted: wrap it into a DataArray.
-    vertical_dim : str
-        Name of the new level dimension made from a list or 1D array ``target_p``. It must not be a
-        dimension or coordinate of the surface inputs.
+    target_p : xr.DataArray | float
+        Target pressure (Pa). Broadcast against the other inputs following xarray rules,
+        e.g. ``xr.DataArray([85000.0, 100000.0], dims="z")`` adds a ``z`` dimension.
 
     Returns
     -------
@@ -325,7 +260,7 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     See :func:`earthkit.meteo.vertical.array.extrapolate_geopotential_to_pressure_levels_below_surface`
     for the algorithm.
     """
-    return _below_surface(_geopotential_below_surface, t_sfc, h_sfc, p_sfc, target_p, vertical_dim).assign_attrs({
+    return xarray_ufunc(_geopotential_below_surface, t_sfc, h_sfc, p_sfc, target_p).assign_attrs({
         "standard_name": "geopotential",
         "units": "m2 s-2",
     })

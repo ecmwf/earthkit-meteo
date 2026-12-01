@@ -12,5 +12,4 @@ Vertical computation functions operating on earthkit.data FieldList objects.
 """
 
 from .integral import *  # noqa
-from .interpolation import *  # noqa
 from .vertical import *  # noqa

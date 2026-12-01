@@ -123,8 +123,8 @@ def vertical_integral_pressure(
         When None (default) the pressure is taken from the level metadata of ``data``, which
         must be on pressure levels.
     column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["time.step",
-        "ensemble.member"]``) identifying a column. They replace the automatic identity above both
+        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["parameter.variable",
+        "time.step"]``) identifying a column. They replace the automatic identity above both
         for ``data`` and ``p``: fields with equal values for these keys form a column, any
         other metadata is ignored. Vertical keys are not allowed. When None (default) the
         automatic identity is used.
@@ -239,8 +239,8 @@ def vertical_integral_height(
         the columns of ``data`` in the same way as ``h``. When None (default) the plain
         integral :math:`\int f dz` is computed.
     column_keys: list of str | None
-        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["time.step",
-        "ensemble.member"]``) identifying a column. They replace the automatic identity above for
+        Metadata keys (as in :py:meth:`earthkit.data.Field.get`, e.g. ``["parameter.variable",
+        "time.step"]``) identifying a column. They replace the automatic identity above for
         ``data``, ``h`` and ``rho``: fields with equal values for these keys form a column, any
         other metadata is ignored. Vertical keys are not allowed. When None (default) the
         automatic identity is used.
