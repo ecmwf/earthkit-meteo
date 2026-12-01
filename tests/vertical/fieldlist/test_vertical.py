@@ -458,9 +458,8 @@ def test_fieldlist_extrapolate_to_pressure_levels_below_surface_multiple_fields(
     t1, h1, p1 = _make_extrapolate_inputs("field")
     t2 = _make_extrapolate_input([v + 1.0 for v in EXTRAPOLATE_T_SFC], "t", "K", "field")
     t_sfc = FieldList.from_fields([t1, t2])
-    # a single h and p field is used for all the fields of t_sfc
-    h_sfc = h1
-    p_sfc = p1
+    h_sfc = FieldList.from_fields([h1, h1])
+    p_sfc = FieldList.from_fields([p1, p1])
 
     out = getattr(vertical, func_name)(t_sfc, h_sfc, p_sfc, 105000.0)
 
@@ -483,43 +482,15 @@ def test_fieldlist_extrapolate_to_pressure_levels_below_surface_multiple_fields(
 
 
 @pytest.mark.parametrize("kind", ["temperature", "geopotential"])
-def test_fieldlist_extrapolate_to_pressure_levels_below_surface_duplicate_h_p_fields(kind):
-    from earthkit.data import FieldList
-
+@pytest.mark.parametrize("target_p", [[105000.0], [105000.0, 100000.0], np.array([105000.0, 100000.0])])
+def test_fieldlist_extrapolate_to_pressure_levels_below_surface_multiple_levels(kind, target_p):
     import earthkit.meteo.vertical.fieldlist as vertical
 
     func_name = EXTRAPOLATE_FUNCS[kind][0]
-    t1, h1, p1 = _make_extrapolate_inputs("field")
-    t2 = _make_extrapolate_input([v + 1.0 for v in EXTRAPOLATE_T_SFC], "t", "K", "field")
-    t_sfc = FieldList.from_fields([t1, t2])
-
-    # h and p are paired with t by the metadata: identical fields are ambiguous
-    with pytest.raises(ValueError, match=r"h_sfc.*exactly one field"):
-        getattr(vertical, func_name)(t_sfc, FieldList.from_fields([h1, h1]), p1, 105000.0)
-    with pytest.raises(ValueError, match=r"p_sfc.*exactly one field"):
-        getattr(vertical, func_name)(t_sfc, h1, FieldList.from_fields([p1, p1]), 105000.0)
-
-
-@pytest.mark.parametrize("kind", ["temperature", "geopotential"])
-@pytest.mark.parametrize("target_p", [[105000.0], [105000.0, 100000.0], np.array([105000.0, 100000.0])])
-def test_fieldlist_extrapolate_to_pressure_levels_below_surface_multiple_levels(kind, target_p):
-    from earthkit.data import FieldList
-
-    import earthkit.meteo.vertical.fieldlist as vertical
-
-    func_name, variable, units = EXTRAPOLATE_FUNCS[kind]
     t_sfc, h_sfc, p_sfc = _make_extrapolate_inputs()
-    levels = np.atleast_1d(np.asarray(target_p, dtype=float))
 
-    out = getattr(vertical, func_name)(t_sfc, h_sfc, p_sfc, target_p)
-
-    assert isinstance(out, FieldList)
-    assert len(out) == len(levels)
-    for f, level in zip(out, levels):
-        assert f.get("parameter.variable") == variable
-        assert f.get("parameter.units") == units
-        _check_pressure_level(f, level / 100.0, level)
-        np.testing.assert_allclose(f.values, _extrapolate_ref(kind, level), rtol=1e-10)
+    with pytest.raises(ValueError, match=r"earthkit\.meteo\.vertical\.array.*earthkit\.meteo\.vertical\.xarray"):
+        getattr(vertical, func_name)(t_sfc, h_sfc, p_sfc, target_p)
 
 
 @pytest.mark.parametrize("kind", ["temperature", "geopotential"])
