@@ -13,7 +13,9 @@ A *vertical column* is a set of fields that differ only in their vertical level:
 for each level. A FieldList can hold many columns (any mix of parameters, base times, steps,
 ensemble members, experiments, grids, ...). :func:`split_columns` finds them and
 :func:`match_columns` pairs the columns of a data FieldList with the columns of a
-coordinate FieldList (pressure, height, density, ...).
+coordinate FieldList (pressure, height, density, ...). :func:`match_fields` pairs single-level
+fields (surface pressure, orography, ...) and :func:`match_targets` pairs the target fields of an
+interpolation with the columns of a data FieldList.
 
 Column identity
 ---------------
@@ -90,7 +92,7 @@ import numpy as np
 from earthkit.data import Field, FieldList  # type: ignore[import]
 from numpy.typing import NDArray
 
-__all__ = ["Column", "match_columns", "split_columns"]
+__all__ = ["Column", "match_columns", "match_fields", "match_targets", "split_columns"]
 
 # Components whose keys all identify a column
 _COMPONENTS = ("parameter", "time", "ensemble", "proc", "labels")
@@ -526,6 +528,31 @@ def _compatible(a: tuple, b: tuple) -> bool:
     return True
 
 
+def _pick_index(keys: list[tuple], data: Column, name: str, noun: str = "column", prefer_specific: bool = False) -> int:
+    """Return the index of the association identity in ``keys`` that pairs with the data column.
+
+    A single identity is used for every data column, without comparing it. Otherwise exactly one
+    identity must be compatible with the one of the data column. With ``prefer_specific`` an
+    identity without any value (e.g. fields without time and ensemble, when the column keys are
+    only time keys) is used only when no other identity is compatible.
+    """
+    if len(keys) == 1:
+        return 0
+
+    found = [i for i, k in enumerate(keys) if _compatible(data.match_key, k)]
+    if prefer_specific and len(found) > 1:
+        found = [i for i in found if any(v is not None for _, v in keys[i])] or found
+    if len(found) != 1:
+        options = "; ".join(_describe(keys[i]) for i in (found or range(len(keys))))
+        problem = f"has no matching {noun}" if not found else f"has {len(found)} matching {noun}s"
+        raise ValueError(
+            f'"{name}" holds {len(keys)} {noun}s. The data column {_describe(data.key)} {problem} in '
+            f'"{name}": exactly one is needed, with the same time, ensemble, grid and experiment metadata. '
+            f"{'Candidates' if found else f'Available {noun}s'}: {options}."
+        )
+    return found[0]
+
+
 def match_columns(
     data_columns: list[Column],
     fl: FieldList | Field,
@@ -586,19 +613,7 @@ def match_columns(
     cache: dict[int, NDArray[Any]] = {}
     out = []
     for col in data_columns:
-        if len(columns) == 1:
-            index = 0
-        else:
-            found = [i for i, c in enumerate(columns) if _compatible(col.match_key, c.match_key)]
-            if len(found) != 1:
-                options = "; ".join(_describe(columns[i].key) for i in (found or range(len(columns))))
-                problem = "has no matching column" if not found else f"has {len(found)} matching columns"
-                raise ValueError(
-                    f'"{name}" holds {len(columns)} columns. The data column {_describe(col.key)} {problem} in '
-                    f'"{name}": exactly one is needed, with the same time, ensemble, grid and experiment metadata. '
-                    f"{'Candidates' if found else 'Available columns'}: {options}."
-                )
-            index = found[0]
+        index = _pick_index([c.match_key for c in columns], col, name)
 
         coord = columns[index].fields
         _check_coordinate(coord, name, col, interfaces, described=len(data_columns) > 1)
@@ -635,3 +650,184 @@ def _check_coordinate(coord: FieldList, name: str, data: Column, interfaces: boo
     raise ValueError(
         f'"{name}" must contain {options} fields, to match the {nlev} level(s) of "data". Found {n} field(s).{where}'
     )
+
+
+# --------------------------------------------------------------------------------------
+# pairing of single-level fields and targets
+# --------------------------------------------------------------------------------------
+
+
+class _Set:
+    """The fields of a FieldList with the same association identity (not a column: any levels)."""
+
+    def __init__(self) -> None:
+        self.indices: list[int] = []
+        self.levels: dict[Any, Any] = {}
+
+
+def _group_fields(fl: Any, name: str, column_keys: list[str] | None) -> tuple[FieldList, list[tuple], list[_Set]]:
+    """Group the fields of ``fl`` by the association identity, in order of first appearance.
+
+    Unlike the columns, the fields of a group are kept in their input order and their levels are
+    not checked.
+    """
+    fl = _as_fieldlist(fl, name)
+    column_keys = _check_column_keys(column_keys)
+
+    digests = _GridDigests()
+    groups: dict[tuple, _Set] = {}
+    for i, field in enumerate(fl):
+        key, level, _ = _read_field(field, column_keys, digests)
+        key = _match_key(key)
+        group = groups.get(key)
+        if group is None:
+            group = groups[key] = _Set()
+        group.indices.append(i)
+        group.levels.setdefault(_normalise(level), level)
+    return fl, list(groups), list(groups.values())
+
+
+def _is_number(x: Any) -> bool:
+    return isinstance(x, (int, float, np.integer, np.floating)) and not isinstance(x, (bool, np.bool_))
+
+
+def _check_single_level(fl: FieldList, name: str, data: Column, key: tuple, group: _Set, described: bool) -> None:
+    n = len(group.indices)
+    where = f" (data column {_describe(data.key)})" if described else ""
+    if len(group.levels) > 1:
+        raise ValueError(
+            f'"{name}" must contain single-level fields, one for each data column. The fields with the metadata '
+            f"{_describe(key)} have {len(group.levels)} levels: {list(group.levels.values())}.{where}"
+        )
+    if n > 1:
+        diff = _differing_keys([fl[i] for i in group.indices])
+        if diff:
+            diff_text = f"The fields differ in: {diff}. "
+        else:
+            diff_text = "The fields are identical in all the metadata compared. "
+        raise ValueError(
+            f'"{name}" must contain exactly one field for each data column. Found {n} fields with the same time, '
+            f"ensemble, grid and experiment metadata {_describe(key)}. {diff_text}"
+            f'Pass "column_keys" with the metadata keys identifying a column to separate them.{where}'
+        )
+
+
+def match_fields(
+    data_columns: list[Column],
+    fl: FieldList | Field | float | None,
+    name: str,
+    column_keys: list[str] | None = None,
+) -> list[Field | float | None]:
+    r"""Pair single-level fields (e.g. the surface pressure) with data columns.
+
+    The fields of ``fl`` are grouped by the association identity (``Column.match_key``: time,
+    ensemble, grid and experiment keys), so their parameter and level do not matter. Each group
+    must be made of a single field on a single level: it is the partner of one data column.
+
+    When ``fl`` holds a single group (e.g. a single Field) it is used for every data column,
+    without comparing its metadata. Otherwise each data column is paired with the group with the
+    same association identity (a key that is None on either side is ignored; the parameter and
+    the level type are not compared) and there must be exactly one; a group without any value
+    (e.g. fields without time and ensemble, with ``column_keys`` of time keys) is used only when
+    no other group is compatible. No check is made of the level of the field: it can be a surface
+    level or a single model level (e.g. the log of the surface pressure on the hybrid level 1).
+
+    Parameters
+    ----------
+    data_columns: list of Column
+        The data columns, as returned by :func:`split_columns`.
+    fl: FieldList | Field | number | None
+        The single-level fields. A number or None is not matched: it is reused for every data
+        column.
+    name: str
+        Name of ``fl``, used in the error messages.
+    column_keys: list of str | None
+        The same keys that were used to split the data.
+
+    Returns
+    -------
+    list of (Field | number | None)
+        For each data column, in the same order, the partner Field, the number, or None. The Field
+        of a group is the same object for all the columns that use it.
+
+    Raises
+    ------
+    ValueError
+        If ``fl`` is not a Field, a FieldList, a number or None, if it is an empty FieldList, if
+        ``column_keys`` contains a vertical key, if a data column has no or more than one
+        matching group of fields, or if the group of a data column has more than one field (the
+        message lists the keys in which the fields differ) or more than one level.
+    """
+    if fl is None:
+        return [None] * len(data_columns)
+    if _is_number(fl):
+        return [fl] * len(data_columns)
+    if not isinstance(fl, (Field, FieldList)):
+        raise ValueError(f'"{name}" must be a Field, a FieldList, a number or None. Found {type(fl)}.')
+
+    fl, keys, groups = _group_fields(fl, name, column_keys)
+
+    cache: dict[int, Field] = {}
+    out = []
+    for col in data_columns:
+        index = _pick_index(keys, col, name, "field set", prefer_specific=True)
+        if index not in cache:
+            _check_single_level(fl, name, col, keys[index], groups[index], described=len(data_columns) > 1)
+            cache[index] = fl[groups[index].indices[0]]
+        out.append(cache[index])
+    return out
+
+
+def match_targets(
+    data_columns: list[Column],
+    fl: FieldList | Field,
+    name: str,
+    column_keys: list[str] | None = None,
+) -> list[FieldList]:
+    r"""Pair target fields (e.g. target pressure levels given as fields) with data columns.
+
+    The fields of ``fl`` are grouped by the association identity (``Column.match_key``: time,
+    ensemble, grid and experiment keys), so their parameter does not matter. Each group is the
+    set of targets of one data column. The targets are not sorted and their levels are not
+    checked: a group can hold any number of fields, in any order, with duplicates.
+
+    When ``fl`` holds a single group (e.g. a single Field, or fields without any identity) it is
+    used for every data column, without comparing its metadata. Otherwise each data column is
+    paired with the group with the same association identity (a key that is None on either side
+    is ignored; the parameter and the level type are not compared) and there must be exactly
+    one; a group without any value (e.g. fields without time and ensemble, with ``column_keys``
+    of time keys) is used only when no other group is compatible.
+
+    Parameters
+    ----------
+    data_columns: list of Column
+        The data columns, as returned by :func:`split_columns`.
+    fl: FieldList | Field
+        The target fields. A single Field is accepted and wrapped into a FieldList.
+    name: str
+        Name of ``fl``, used in the error messages.
+    column_keys: list of str | None
+        The same keys that were used to split the data.
+
+    Returns
+    -------
+    list of FieldList
+        For each data column, in the same order, the target fields of the column, in the order
+        of ``fl``. The FieldList of a group is the same object for all the columns that use it.
+
+    Raises
+    ------
+    ValueError
+        If ``fl`` is not a Field or a FieldList, if it is empty, if ``column_keys`` contains a
+        vertical key, or if a data column has no or more than one matching group of targets.
+    """
+    fl, keys, groups = _group_fields(fl, name, column_keys)
+
+    cache: dict[int, FieldList] = {}
+    out = []
+    for col in data_columns:
+        index = _pick_index(keys, col, name, "target set", prefer_specific=True)
+        if index not in cache:
+            cache[index] = fl[groups[index].indices]
+        out.append(cache[index])
+    return out
