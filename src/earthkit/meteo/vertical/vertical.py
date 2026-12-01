@@ -9,6 +9,9 @@
 
 from __future__ import annotations
 
+import sys
+import warnings
+from importlib import import_module
 from typing import (
     TYPE_CHECKING,
     Any,  # noqa: F401
@@ -16,6 +19,8 @@ from typing import (
     TypeAlias,
     overload,
 )
+
+import deprecation
 
 from earthkit.meteo import constants
 from earthkit.meteo.utils.decorators import dispatch
@@ -25,6 +30,35 @@ if TYPE_CHECKING:
     from earthkit.data import Field, FieldList  # type: ignore[import]
 
 ArrayLike: TypeAlias = Any
+
+
+def _add_optional(kwargs: dict, **optional: Any) -> None:
+    """Add the optional keyword arguments to ``kwargs`` when they are not None.
+
+    ``vertical_dim``, ``coord_type`` and ``column_keys`` are only supported by some of the
+    implementations, so they are forwarded only when specified. The implementations use
+    their own defaults otherwise.
+    """
+    kwargs.update({k: v for k, v in optional.items() if v is not None})
+
+
+# Marks an argument that was not specified (None can be a valid value).
+_UNSET: Any = object()
+
+
+def _dispatch_extrapolate(func, t_sfc, h_sfc, p_sfc, target_p, **kwargs):
+    """Call the implementation of an extrapolation function matching the type of ``t_sfc``.
+
+    The ``dispatch`` decorator only matches a FieldList, so a single Field ``t_sfc`` is passed
+    directly to the FieldList implementation, which accepts it. A Field can only exist when
+    earthkit-data is already imported, so it is never imported here.
+    """
+    ekd = sys.modules.get("earthkit.data")
+    if ekd is not None and isinstance(t_sfc, ekd.Field):
+        impl = getattr(import_module("earthkit.meteo.vertical.fieldlist"), func.__name__)
+        return impl(t_sfc, h_sfc, p_sfc, target_p, **kwargs)
+
+    return dispatch(func, xarray=True, fieldlist=True, array=True)(t_sfc, h_sfc, p_sfc, target_p, **kwargs)
 
 
 @overload
@@ -439,51 +473,66 @@ def pressure_on_hybrid_levels(
     levels: "ArrayLike | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     output: "Literal['full', 'half', 'delta', 'alpha', 'level'] | list | tuple" = "full",
-    vertical_dim: int = 0,
+    vertical_dim: "int | None" = None,
 ) -> "ArrayLike | tuple[ArrayLike, ...]": ...
 
 
 @overload
 def pressure_on_hybrid_levels(
-    sp: "FieldList",
+    sp: "xarray.DataArray",
+    A: "ArrayLike | xarray.DataArray",
+    B: "ArrayLike | xarray.DataArray",
+    levels: "ArrayLike | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    output: "Literal['full', 'half', 'delta', 'alpha', 'level'] | list | tuple" = "full",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray | tuple[xarray.DataArray | dict, ...]": ...
+
+
+@overload
+def pressure_on_hybrid_levels(
+    sp: "FieldList | Field",
     A: "ArrayLike | None" = None,
     B: "ArrayLike | None" = None,
     levels: "ArrayLike | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     output: "Literal['full', 'half', 'delta', 'alpha'] | list | tuple" = "full",
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
 ) -> "FieldList | tuple[FieldList, ...]": ...
 
 
 def pressure_on_hybrid_levels(
-    sp: "ArrayLike | FieldList",
-    A: "ArrayLike | None" = None,
-    B: "ArrayLike | None" = None,
+    sp: "ArrayLike | xarray.DataArray | FieldList | Field",
+    A: "ArrayLike | xarray.DataArray | None" = None,
+    B: "ArrayLike | xarray.DataArray | None" = None,
     levels: "ArrayLike | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     output: "str | list | tuple" = "full",
-    vertical_dim: int = 0,
-) -> "ArrayLike | tuple[ArrayLike, ...] | FieldList | tuple[FieldList, ...]":
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList | tuple | dict":
     r"""Compute pressure and related parameters on hybrid (IFS model) levels.
 
     Parameters
     ----------
-    sp : array-like | FieldList
+    sp : array-like | xarray.DataArray | FieldList | Field
         Surface pressure (Pa). See the concrete implementations for details.
-    A : array-like | None
+    A : array-like | xarray.DataArray | None
         A-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number (from the top of the
         atmosphere toward the surface). If the total number of (full) model levels
         is :math:`NLEV`, ``A`` must contain :math:`NLEV+1` values, one for each
         half-level. See [IFS-CY49R1-Dynamics]_ Chapter 2, Section 2.2.1. for
-        details. Can be None for FieldList/Field input if the coefficients can be
-        resolved from the metadata of ``sp``.
-    B : array-like | None
+        details. Required for array-like and xarray.DataArray input. Can be None for
+        FieldList/Field input if the coefficients can be resolved from the metadata of ``sp``.
+    B : array-like | xarray.DataArray | None
         B-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number. Must have the same
         size and ordering as ``A``.
         See [IFS-CY49R1-Dynamics]_ Chapter 2, Section 2.2.1. for details.
-        Can be None for FieldList/Field input if the coefficients can be
-        resolved from metadata of ``sp``.
+        Required for array-like and xarray.DataArray input. Can be None for
+        FieldList/Field input if the coefficients can be resolved from metadata of ``sp``.
     levels : array-like | None, default=None
         Specify the hybrid full-levels to return. Must be contiguous range of levels in
         either ascending or descending order. Following the
@@ -499,14 +548,25 @@ def pressure_on_hybrid_levels(
         See :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`
         for details.
     output : str | list | tuple, default="full"
-        Output data to return. See the concrete implementations for details.
-    vertical_dim : int, default=0
-        Axis corresponding to the vertical coordinate in the output arrays. Default is 0.
-        This keyword argument is not supported when the input data is FieldList.
+        Output data to return. See the concrete implementations for details. The value
+        ``"level"`` is not supported when the input data is FieldList.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``sp``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in
+          the output arrays (default: 0).
+        - xarray.DataArray: the name of the vertical dimension of the full-level outputs
+          (default: "z"). The half-level output has the dimension ``f"{vertical_dim}_half"``.
+        - FieldList/Field: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList/Field input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`).
+        See :py:meth:`earthkit.meteo.vertical.fieldlist.pressure_on_hybrid_levels`
+        for details. It is not supported for array-like and xarray.DataArray input.
 
     Returns
     -------
-    array-like | tuple[array-like, ...] | FieldList | tuple[FieldList, ...]
+    array-like | xarray.DataArray | FieldList | tuple
         See the concrete implementations for details.
 
 
@@ -522,15 +582,15 @@ def pressure_on_hybrid_levels(
     the type of the input arguments:
 
     - :py:meth:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels` for array-like
+    - :py:meth:`earthkit.meteo.vertical.xarray.pressure_on_hybrid_levels` for xarray.DataArray
     - :py:meth:`earthkit.meteo.vertical.fieldlist.pressure_on_hybrid_levels` for FieldList/Field
 
-    The function returns an object of the same type as the input arguments.
+    The function returns an object of the same type as the ``sp`` argument.
     """
     _kwargs = dict(A=A, B=B, levels=levels, alpha_top=alpha_top, output=output)
-    if vertical_dim != 0:
-        _kwargs["vertical_dim"] = vertical_dim
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
 
-    return dispatch(pressure_on_hybrid_levels, xarray=False, fieldlist=True, array=True)(sp, **_kwargs)
+    return dispatch(pressure_on_hybrid_levels, xarray=True, fieldlist=True, array=True)(sp, **_kwargs)
 
 
 @overload
@@ -541,62 +601,89 @@ def relative_geopotential_thickness_on_hybrid_levels(
     A: "ArrayLike",
     B: "ArrayLike",
     alpha_top: Literal["ifs", "arpege"] = "ifs",
-    vertical_dim: int = 0,
+    vertical_dim: "int | None" = None,
 ) -> "ArrayLike": ...
+
+
+@overload
+def relative_geopotential_thickness_on_hybrid_levels(
+    t: "xarray.DataArray",
+    q: "xarray.DataArray",
+    sp: "xarray.DataArray | float",
+    A: "ArrayLike | xarray.DataArray",
+    B: "ArrayLike | xarray.DataArray",
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
 
 
 @overload
 def relative_geopotential_thickness_on_hybrid_levels(
     t: "FieldList",
     q: "FieldList",
-    sp: "FieldList",
+    sp: "FieldList | Field",
     A: "ArrayLike | None" = None,
     B: "ArrayLike | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
 ) -> "FieldList": ...
 
 
 def relative_geopotential_thickness_on_hybrid_levels(
-    t: "ArrayLike | FieldList",
-    q: "ArrayLike | FieldList",
-    sp: "ArrayLike |  FieldList",
-    A: "ArrayLike | None" = None,
-    B: "ArrayLike | None" = None,
+    t: "ArrayLike | xarray.DataArray | FieldList",
+    q: "ArrayLike | xarray.DataArray | FieldList",
+    sp: "ArrayLike | xarray.DataArray | FieldList | Field | float",
+    A: "ArrayLike | xarray.DataArray | None" = None,
+    B: "ArrayLike | xarray.DataArray | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
-    vertical_dim: int = 0,
-) -> "ArrayLike | FieldList":
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Compute the geopotential thickness between the surface and hybrid full-levels.
 
     Parameters
     ----------
-    t : array-like | FieldList
+    t : array-like | xarray.DataArray | FieldList
         Temperature on hybrid full-levels (K). See the concrete implementations for details.
-    q : array-like | FieldList
+    q : array-like | xarray.DataArray | FieldList
         Specific humidity on hybrid full-levels (kg/kg). Must have the same shape, level
         range and order as ``t``.
-    sp : array-like | FieldList
+    sp : array-like | xarray.DataArray | FieldList | Field | float
         Surface pressure (Pa). See the concrete implementations for details.
-    A : array-like | None
+    A : array-like | xarray.DataArray | None
         A-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Can be None for FieldList/Field input if the coefficients can be
-        resolved from the metadata of ``sp``.
-    B : array-like | None, optional
+        Required for array-like and xarray.DataArray input. Can be None for
+        FieldList/Field input if the coefficients can be resolved from the metadata of ``sp``.
+    B : array-like | xarray.DataArray | None, optional
         B-coefficients defining the hybrid levels. Must have the same size as ``A``.
-        Can be None for FieldList/Field input if the coefficients can be
-        resolved from the metadata of ``sp``.
+        Required for array-like and xarray.DataArray input. Can be None for
+        FieldList/Field input if the coefficients can be resolved from the metadata of ``sp``.
     alpha_top : {"ifs", "arpege"}, default="ifs"
         Option to initialise alpha at the top of the model atmosphere. Default is ``"ifs"``.
         See :func:`pressure_on_hybrid_levels` for details.
-    vertical_dim : int, default=0
-        Axis corresponding to the vertical coordinate in the input and output arrays.
-        Default is 0. This keyword argument is not supported when the input data is FieldList.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``t``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in the
+          input and output arrays (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in the inputs and the output
+          (default: "z").
+        - FieldList: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
 
     Returns
     -------
-    array-like | FieldList
-        Geopotential thickness (m2/s2) between the surface and hybrid full-levels. The axis
-        corresponding to the vertical coordinate is defined by ``vertical_dim``.
+    array-like | xarray.DataArray | FieldList
+        Geopotential thickness (m2/s2) between the surface and hybrid full-levels. The vertical
+        coordinate is at ``vertical_dim`` for array-like and xarray.DataArray input.
 
 
     See Also
@@ -612,16 +699,17 @@ def relative_geopotential_thickness_on_hybrid_levels(
 
     - :py:meth:`earthkit.meteo.vertical.array.relative_geopotential_thickness_on_hybrid_levels`
       for array-like
+    - :py:meth:`earthkit.meteo.vertical.xarray.relative_geopotential_thickness_on_hybrid_levels`
+      for xarray.DataArray
     - :py:meth:`earthkit.meteo.vertical.fieldlist.relative_geopotential_thickness_on_hybrid_levels`
       for FieldList
 
-    The function returns an object of the same type as the input arguments.
+    The function returns an object of the same type as the ``t`` argument.
     """
     _kwargs = dict(A=A, B=B, alpha_top=alpha_top)
-    if vertical_dim != 0:
-        _kwargs["vertical_dim"] = vertical_dim
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
 
-    return dispatch(relative_geopotential_thickness_on_hybrid_levels, xarray=False, fieldlist=True, array=True)(
+    return dispatch(relative_geopotential_thickness_on_hybrid_levels, xarray=True, fieldlist=True, array=True)(
         t, q, sp, **_kwargs
     )
 
@@ -632,8 +720,18 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
     q: "ArrayLike",
     alpha: "ArrayLike",
     delta: "ArrayLike",
-    vertical_dim: int = 0,
+    vertical_dim: "int | None" = None,
 ) -> "ArrayLike": ...
+
+
+@overload
+def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
+    t: "xarray.DataArray",
+    q: "xarray.DataArray",
+    alpha: "xarray.DataArray",
+    delta: "xarray.DataArray",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
 
 
 @overload
@@ -642,39 +740,54 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
     q: "FieldList",
     alpha: "FieldList",
     delta: "FieldList",
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
 ) -> "FieldList": ...
 
 
 def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
-    t: "ArrayLike |  FieldList",
-    q: "ArrayLike |  FieldList",
-    alpha: "ArrayLike |  FieldList",
-    delta: "ArrayLike |  FieldList",
-    vertical_dim: int = 0,
-) -> "ArrayLike | FieldList":
+    t: "ArrayLike | xarray.DataArray | FieldList",
+    q: "ArrayLike | xarray.DataArray | FieldList",
+    alpha: "ArrayLike | xarray.DataArray | FieldList",
+    delta: "ArrayLike | xarray.DataArray | FieldList",
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Compute the geopotential thickness between the surface and hybrid full-levels from
     pre-computed alpha and delta.
 
     Parameters
     ----------
-    t : ArrayLike |  FieldList
+    t : array-like | xarray.DataArray | FieldList
         Temperature on hybrid full-levels (K). See the concrete implementations for details.
-    q : ArrayLike |  FieldList
+    q : array-like | xarray.DataArray | FieldList
         Specific humidity on hybrid full-levels (kg/kg). Must have the same shape, level
         range and order as ``t``. See the concrete implementations for details.
-    alpha : ArrayLike |  FieldList
+    alpha : array-like | xarray.DataArray | FieldList
         Alpha term of pressure calculations computed using :func:`pressure_on_hybrid_levels`.
         Must have the same shape, level range and order as ``t``. See the concrete implementations for details.
-    delta : ArrayLike |  FieldList
+    delta : array-like | xarray.DataArray | FieldList
         Delta term of pressure calculations computed using :func:`pressure_on_hybrid_levels`.
         Must have the same shape, level range and order as ``t``. See the concrete implementations for details.
-    vertical_dim : int, optional
-        Axis corresponding to the vertical coordinate in the input and output arrays.
-        Default is 0. This keyword argument is not supported when the input data is FieldList.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``t``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in the
+          input and output arrays (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in the inputs and the output
+          (default: "z").
+        - FieldList: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
 
     Returns
     -------
-    array-like | FieldList
+    array-like | xarray.DataArray | FieldList
         Geopotential thickness (m2/s2) between the surface and hybrid full-levels.
         See the concrete implementations for details.
 
@@ -692,18 +805,19 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
 
     - :py:meth:`earthkit.meteo.vertical.array.relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta`
       for array-like
+    - :py:meth:`earthkit.meteo.vertical.xarray.relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta`
+      for xarray.DataArray
     - :py:meth:`earthkit.meteo.vertical.fieldlist.relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta`
       for FieldList
 
-    The function returns an object of the same type as the input arguments.
+    The function returns an object of the same type as the ``t`` argument.
     """
-    _kwargs = dict()
-    if vertical_dim != 0:
-        _kwargs["vertical_dim"] = vertical_dim
+    _kwargs: dict = {}
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
 
     return dispatch(
         relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta,
-        xarray=False,
+        xarray=True,
         fieldlist=True,
         array=True,
     )(t, q, alpha, delta, **_kwargs)
@@ -718,66 +832,94 @@ def geopotential_on_hybrid_levels(
     A: "ArrayLike",
     B: "ArrayLike",
     alpha_top: Literal["ifs", "arpege"] = "ifs",
-    vertical_dim: int = 0,
+    vertical_dim: "int | None" = None,
 ) -> "ArrayLike": ...
+
+
+@overload
+def geopotential_on_hybrid_levels(
+    t: "xarray.DataArray",
+    q: "xarray.DataArray",
+    zs: "xarray.DataArray | float",
+    sp: "xarray.DataArray | float",
+    A: "ArrayLike | xarray.DataArray",
+    B: "ArrayLike | xarray.DataArray",
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
 
 
 @overload
 def geopotential_on_hybrid_levels(
     t: "FieldList",
     q: "FieldList",
-    zs: "FieldList",
-    sp: "FieldList",
+    zs: "FieldList | Field",
+    sp: "FieldList | Field",
     A: "ArrayLike | None" = None,
     B: "ArrayLike | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
 ) -> "FieldList": ...
 
 
 def geopotential_on_hybrid_levels(
-    t: "ArrayLike | FieldList",
-    q: "ArrayLike | FieldList",
-    zs: "ArrayLike | FieldList",
-    sp: "ArrayLike | FieldList",
-    A: "ArrayLike | None" = None,
-    B: "ArrayLike | None" = None,
+    t: "ArrayLike | xarray.DataArray | FieldList",
+    q: "ArrayLike | xarray.DataArray | FieldList",
+    zs: "ArrayLike | xarray.DataArray | FieldList | Field | float",
+    sp: "ArrayLike | xarray.DataArray | FieldList | Field | float",
+    A: "ArrayLike | xarray.DataArray | None" = None,
+    B: "ArrayLike | xarray.DataArray | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
-    vertical_dim: int = 0,
-) -> "ArrayLike | FieldList":
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Compute the geopotential on hybrid (IFS model) full-levels.
 
     Parameters
     ----------
-    t : array-like | FieldList
+    t : array-like | xarray.DataArray | FieldList
         Temperature on hybrid full-levels (K). See the concrete implementations for details.
-    q : array-like | FieldList
+    q : array-like | xarray.DataArray | FieldList
         Specific humidity on hybrid full-levels (kg/kg). Must have the same shape, level
         range and order as ``t``. See the concrete implementations for details.
-    zs : array-like | FieldList
+    zs : array-like | xarray.DataArray | FieldList | Field | float
         Surface geopotential (m2/s2). See the concrete implementations for details.
-    sp : array-like | FieldList
+    sp : array-like | xarray.DataArray | FieldList | Field | float
         Surface pressure (Pa). See the concrete implementations for details.
-    A : array-like | None, optional
+    A : array-like | xarray.DataArray | None, optional
         A-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Can be None for FieldList/Field input if the coefficients can be resolved
-        from metadata (FieldList only).
-    B : array-like | None, optional
+        Required for array-like and xarray.DataArray input. Can be None for
+        FieldList/Field input if the coefficients can be resolved from metadata.
+    B : array-like | xarray.DataArray | None, optional
         B-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Must have the same size as ``A``.  Can be None for FieldList/Field input if
-        the coefficients can be resolved from metadata (FieldList only).
+        Must have the same size as ``A``. Required for array-like and xarray.DataArray input.
+        Can be None for FieldList/Field input if the coefficients can be resolved from metadata.
     alpha_top : {"ifs", "arpege"}, optional
         Option to initialise alpha at the top of the model atmosphere. Default is ``"ifs"``.
         See :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`
         for details.
-    vertical_dim : int, default=0
-        Axis corresponding to the vertical coordinate in the input and output arrays.
-        Default is 0. This keyword argument is not supported when the input data is FieldList.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``t``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in the
+          input and output arrays (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in the inputs and the output
+          (default: "z").
+        - FieldList: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
 
     Returns
     -------
-    array-like | FieldList
+    array-like | xarray.DataArray | FieldList
         Geopotential (m2/s2) on hybrid full-levels. See the concrete implementations for details.
 
     See Also
@@ -792,15 +934,15 @@ def geopotential_on_hybrid_levels(
     on the type of the input arguments:
 
     - :py:meth:`earthkit.meteo.vertical.array.geopotential_on_hybrid_levels` for array-like
+    - :py:meth:`earthkit.meteo.vertical.xarray.geopotential_on_hybrid_levels` for xarray.DataArray
     - :py:meth:`earthkit.meteo.vertical.fieldlist.geopotential_on_hybrid_levels` for FieldList
 
-    The function returns an object of the same type as the input arguments.
+    The function returns an object of the same type as the ``t`` argument.
     """
     _kwargs = dict(A=A, B=B, alpha_top=alpha_top)
-    if vertical_dim != 0:
-        _kwargs["vertical_dim"] = vertical_dim
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
 
-    return dispatch(geopotential_on_hybrid_levels, xarray=False, fieldlist=True, array=True)(t, q, zs, sp, **_kwargs)
+    return dispatch(geopotential_on_hybrid_levels, xarray=True, fieldlist=True, array=True)(t, q, zs, sp, **_kwargs)
 
 
 @overload
@@ -814,60 +956,78 @@ def height_on_hybrid_levels(
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     h_type: Literal["geometric", "geopotential"] = "geometric",
     h_reference: Literal["ground", "sea"] = "ground",
-    vertical_dim: int = 0,
+    vertical_dim: "int | None" = None,
 ) -> "ArrayLike": ...
+
+
+@overload
+def height_on_hybrid_levels(
+    t: "xarray.DataArray",
+    q: "xarray.DataArray",
+    zs: "xarray.DataArray | float | None",
+    sp: "xarray.DataArray | float",
+    A: "ArrayLike | xarray.DataArray",
+    B: "ArrayLike | xarray.DataArray",
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
 
 
 @overload
 def height_on_hybrid_levels(
     t: "FieldList",
     q: "FieldList",
-    zs: "FieldList",
-    sp: "FieldList",
+    zs: "FieldList | Field",
+    sp: "FieldList | Field",
     A: "ArrayLike | None" = ...,
     B: "ArrayLike | None" = ...,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     h_type: Literal["geometric", "geopotential"] = "geometric",
     h_reference: Literal["ground", "sea"] = "ground",
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
 ) -> "FieldList": ...
 
 
 def height_on_hybrid_levels(
-    t: "ArrayLike | FieldList",
-    q: "ArrayLike | FieldList",
-    zs: "ArrayLike | FieldList",
-    sp: "ArrayLike | FieldList",
-    A: "ArrayLike | None" = None,
-    B: "ArrayLike | None" = None,
+    t: "ArrayLike | xarray.DataArray | FieldList",
+    q: "ArrayLike | xarray.DataArray | FieldList",
+    zs: "ArrayLike | xarray.DataArray | FieldList | Field | float | None",
+    sp: "ArrayLike | xarray.DataArray | FieldList | Field | float",
+    A: "ArrayLike | xarray.DataArray | None" = None,
+    B: "ArrayLike | xarray.DataArray | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     h_type: Literal["geometric", "geopotential"] = "geometric",
     h_reference: Literal["ground", "sea"] = "ground",
-    vertical_dim: int = 0,
-) -> "ArrayLike | FieldList":
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Compute the height on hybrid (IFS model) full-levels.
 
     Parameters
     ----------
-    t : ArrayLike | FieldList
+    t : ArrayLike | xarray.DataArray | FieldList
         Temperature on hybrid full-levels (K). See the concrete implementations for details.
-    q : ArrayLike | FieldList
+    q : ArrayLike | xarray.DataArray | FieldList
         Specific humidity on hybrid full-levels (kg/kg). Must have the same shape, level
         range and order as ``t``. See the concrete implementations for details.
-    zs : ArrayLike | FieldList
+    zs : ArrayLike | xarray.DataArray | FieldList | Field | float | None
         Surface geopotential (m2/s2). Not used when ``h_type`` is ``"geopotential"`` and
         ``h_reference`` is ``"ground"``. See the concrete implementations for details.
-    sp : ArrayLike | FieldList
+    sp : ArrayLike | xarray.DataArray | FieldList | Field | float
         Surface pressure (Pa). See the concrete implementations for details.
-    A : array-like | None, optional
+    A : array-like | xarray.DataArray | None, optional
         A-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Can be None for FieldList/Field input if the coefficients can be resolved
-        from metadata (FieldList only).
-    B : array-like | None, optional
+        Required for array-like and xarray.DataArray input. Can be None for
+        FieldList/Field input if the coefficients can be resolved from metadata.
+    B : array-like | xarray.DataArray | None, optional
         B-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Must have the same size as ``A``. Can be None for FieldList/Field input if the
-        coefficients can be resolved from metadata (FieldList only).
+        Must have the same size as ``A``. Required for array-like and xarray.DataArray input.
+        Can be None for FieldList/Field input if the coefficients can be resolved from metadata.
     alpha_top : {"ifs", "arpege"}, default="ifs"
         Option to initialise alpha at the top of the model atmosphere.
         See :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`
@@ -884,22 +1044,34 @@ def height_on_hybrid_levels(
         - ``"ground"``: height with respect to the ground/surface level
         - ``"sea"``: height with respect to sea level
 
-    vertical_dim : int, default=0
-        Axis corresponding to the vertical coordinate in the input and output arrays.
-        Default is 0. This keyword argument is not supported when the input data is FieldList.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``t``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in the
+          input and output arrays (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in the inputs and the output
+          (default: "z").
+        - FieldList: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
 
     Returns
     -------
-        array-like | FieldList
-            Height (m) on hybrid full-levels with respect to ``h_reference``. The type of height
-            is defined by ``h_type``. See the concrete implementations for details.
+    array-like | xarray.DataArray | FieldList
+        Height (m) on hybrid full-levels with respect to ``h_reference``. The type of height
+        is defined by ``h_type``. See the concrete implementations for details.
 
     See Also
     --------
-        hybrid_level_parameters
-        pressure_on_hybrid_levels
-        geopotential_on_hybrid_levels
-        relative_geopotential_thickness_on_hybrid_levels
+    hybrid_level_parameters
+    pressure_on_hybrid_levels
+    geopotential_on_hybrid_levels
+    relative_geopotential_thickness_on_hybrid_levels
 
 
     Implementations
@@ -908,15 +1080,15 @@ def height_on_hybrid_levels(
     the type of the input arguments:
 
     - :py:meth:`earthkit.meteo.vertical.array.height_on_hybrid_levels` for array-like
+    - :py:meth:`earthkit.meteo.vertical.xarray.height_on_hybrid_levels` for xarray.DataArray
     - :py:meth:`earthkit.meteo.vertical.fieldlist.height_on_hybrid_levels` for FieldList
 
-    The function returns an object of the same type as the input arguments.
+    The function returns an object of the same type as the ``t`` argument.
     """
     _kwargs = dict(A=A, B=B, alpha_top=alpha_top, h_type=h_type, h_reference=h_reference)
-    if vertical_dim != 0:
-        _kwargs["vertical_dim"] = vertical_dim
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
 
-    return dispatch(height_on_hybrid_levels, xarray=False, fieldlist=True, array=True)(t, q, zs, sp, **_kwargs)
+    return dispatch(height_on_hybrid_levels, xarray=True, fieldlist=True, array=True)(t, q, zs, sp, **_kwargs)
 
 
 @overload
@@ -932,15 +1104,32 @@ def interpolate_hybrid_to_pressure_levels(
     aux_bottom_p: "ArrayLike | None" = None,
     aux_top_data: "ArrayLike | None" = None,
     aux_top_p: "ArrayLike | None" = None,
-    vertical_dim: int = 0,
+    vertical_dim: "int | None" = None,
 ) -> "ArrayLike": ...
 
 
 @overload
 def interpolate_hybrid_to_pressure_levels(
+    data: "xarray.DataArray",
+    target_p: "ArrayLike | xarray.DataArray",
+    sp: "xarray.DataArray | float",
+    A: "ArrayLike | xarray.DataArray",
+    B: "ArrayLike | xarray.DataArray",
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "xarray.DataArray | float | None" = None,
+    aux_bottom_p: "xarray.DataArray | float | None" = None,
+    aux_top_data: "xarray.DataArray | float | None" = None,
+    aux_top_p: "xarray.DataArray | float | None" = None,
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def interpolate_hybrid_to_pressure_levels(
     data: "FieldList",
-    target_p: "ArrayLike|FieldList|Field",
-    sp: "FieldList|Field",
+    target_p: "ArrayLike | FieldList | Field",
+    sp: "FieldList | Field",
     A: "ArrayLike | None" = None,
     B: "ArrayLike | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
@@ -949,45 +1138,48 @@ def interpolate_hybrid_to_pressure_levels(
     aux_bottom_p: "float | FieldList | Field | None" = None,
     aux_top_data: "float | FieldList | Field | None" = None,
     aux_top_p: "float | FieldList | Field | None" = None,
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
 ) -> "FieldList": ...
 
 
 def interpolate_hybrid_to_pressure_levels(
-    data: "ArrayLike | FieldList",
-    target_p: "ArrayLike | FieldList | Field",
-    sp: "ArrayLike | FieldList | Field",
-    A: "ArrayLike | None" = None,
-    B: "ArrayLike | None" = None,
+    data: "ArrayLike | xarray.DataArray | FieldList",
+    target_p: "ArrayLike | xarray.DataArray | FieldList | Field",
+    sp: "ArrayLike | xarray.DataArray | FieldList | Field | float",
+    A: "ArrayLike | xarray.DataArray | None" = None,
+    B: "ArrayLike | xarray.DataArray | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     interpolation: Literal["linear", "log", "nearest"] = "linear",
-    aux_bottom_data: "ArrayLike | float | FieldList | Field | None" = None,
-    aux_bottom_p: "ArrayLike | float | FieldList | Field | None" = None,
-    aux_top_data: "ArrayLike | float | FieldList | Field | None" = None,
-    aux_top_p: "ArrayLike | float | FieldList | Field | None" = None,
-    vertical_dim: int = 0,
-) -> "ArrayLike | FieldList":
+    aux_bottom_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_bottom_p: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_top_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_top_p: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Interpolate data from hybrid full-levels (IFS model levels) to pressure levels.
 
     Parameters
     ----------
-    data : ArrayLike | FieldList
+    data : ArrayLike | xarray.DataArray | FieldList
         Data to be interpolated. Levels must be in ascending order with respect to the model
-        level number. The axis corresponding to the vertical coordinate is defined by
-        ``vertical_dim``.
-    target_p : ArrayLike|FieldList|Field
+        level number. The axis, dimension or fields corresponding to the vertical coordinate
+        are defined by ``vertical_dim``.
+    target_p : ArrayLike | xarray.DataArray | FieldList | Field
         Target pressure (Pa). See the concrete implementations for details.
-    sp : ArrayLike|FieldList|Field
+    sp : ArrayLike | xarray.DataArray | FieldList | Field | float
         Surface pressure (Pa). See the concrete implementations for details.
-    A : ArrayLike | None, optional
+    A : ArrayLike | xarray.DataArray | None, optional
         A-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Can be None for FieldList/Field input if the coefficients can be resolved
-        from metadata (FieldList only).
-    B : ArrayLike | None, optional
+        Required for array-like and xarray.DataArray input. Can be None for
+        FieldList/Field input if the coefficients can be resolved from metadata.
+    B : ArrayLike | xarray.DataArray | None, optional
         B-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Must have the same size as ``A``. Can be None for FieldList/Field input if the
-        coefficients can be resolved from metadata (FieldList only).
+        Must have the same size as ``A``. Required for array-like and xarray.DataArray input.
+        Can be None for FieldList/Field input if the coefficients can be resolved from metadata.
     alpha_top : {"ifs", "arpege"}, default="ifs"
         Option to initialise the alpha parameter at the top of the model atmosphere.
         See :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`
@@ -999,24 +1191,35 @@ def interpolate_hybrid_to_pressure_levels(
         - ``"log"``: linear interpolation in log-pressure
         - ``"nearest"``: nearest level interpolation
 
-    aux_bottom_data : ArrayLike | float | FieldList | Field | None, optional
+    aux_bottom_data : ArrayLike | xarray.DataArray | float | FieldList | Field | None, optional
         Auxiliary data for interpolation to pressures between the bottom hybrid full-level
         and ``aux_bottom_p``. See the concrete implementations for details.
-    aux_bottom_p : ArrayLike | float | FieldList | Field | None, optional
+    aux_bottom_p : ArrayLike | xarray.DataArray | float | FieldList | Field | None, optional
         Pressures (Pa) of ``aux_bottom_data``. See the concrete implementations for details.
-    aux_top_data : ArrayLike | float | FieldList | Field | None, optional
+    aux_top_data : ArrayLike | xarray.DataArray | float | FieldList | Field | None, optional
         Auxiliary data for interpolation to pressures above the top hybrid full-level
         and below ``aux_top_p``. See the concrete implementations for details.
-    aux_top_p : ArrayLike | float | FieldList | Field | None, optional
+    aux_top_p : ArrayLike | xarray.DataArray | float | FieldList | Field | None, optional
         Pressures (Pa) of ``aux_top_data``. See the concrete implementations for details.
-    vertical_dim : int, default=0
-        Axis corresponding to the vertical coordinate in the input and output arrays.
-        Cannot be specified for FieldList/Field data. This keyword argument is not supported when
-        the input data is FieldList.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``data``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in the
+          input and output arrays (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in the input and the output
+          (default: "z").
+        - FieldList: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
 
     Returns
     -------
-    array-like | FieldList
+    array-like | xarray.DataArray | FieldList
         Data interpolated to the target pressure. Values outside the available pressure
         range are set to nan. See the concrete implementations for details.
 
@@ -1032,11 +1235,14 @@ def interpolate_hybrid_to_pressure_levels(
     depending on the type of the input arguments:
 
     - :py:meth:`earthkit.meteo.vertical.array.interpolate_hybrid_to_pressure_levels` for array-like
+    - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_hybrid_to_pressure_levels` for xarray.DataArray
     - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_hybrid_to_pressure_levels` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
     """
-    _kawrgs = dict(
+    _kwargs = dict(
+        A=A,
+        B=B,
         alpha_top=alpha_top,
         interpolation=interpolation,
         aux_bottom_data=aux_bottom_data,
@@ -1044,12 +1250,10 @@ def interpolate_hybrid_to_pressure_levels(
         aux_top_data=aux_top_data,
         aux_top_p=aux_top_p,
     )
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
 
-    if vertical_dim != 0:
-        _kawrgs["vertical_dim"] = vertical_dim
-
-    return dispatch(interpolate_hybrid_to_pressure_levels, xarray=False, fieldlist=True, array=True)(
-        data, target_p, sp, A, B, **_kawrgs
+    return dispatch(interpolate_hybrid_to_pressure_levels, xarray=True, fieldlist=True, array=True)(
+        data, target_p, sp, **_kwargs
     )
 
 
@@ -1059,92 +1263,200 @@ def interpolate_hybrid_to_height_levels(
     target_h: "ArrayLike",
     t: "ArrayLike",
     q: "ArrayLike",
-    za: "ArrayLike",
+    zs: "ArrayLike",
     sp: "ArrayLike",
     A: "ArrayLike",
     B: "ArrayLike",
-    alpha_top: str = ...,
-    h_type: str = ...,
-    h_reference: str = ...,
-    interpolation: str = ...,
-    aux_bottom_data: "ArrayLike | None" = ...,
-    aux_bottom_h: "ArrayLike | None" = ...,
-    aux_top_data: "ArrayLike | None" = ...,
-    aux_top_h: "ArrayLike | None" = ...,
-    vertical_dim: int = ...,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "ArrayLike | None" = None,
+    aux_bottom_h: "ArrayLike | None" = None,
+    aux_top_data: "ArrayLike | None" = None,
+    aux_top_h: "ArrayLike | None" = None,
+    vertical_dim: "int | None" = None,
 ) -> "ArrayLike": ...
 
 
 @overload
 def interpolate_hybrid_to_height_levels(
+    data: "xarray.DataArray",
+    target_h: "ArrayLike | xarray.DataArray",
+    t: "xarray.DataArray",
+    q: "xarray.DataArray",
+    zs: "xarray.DataArray | float | None",
+    sp: "xarray.DataArray | float",
+    A: "ArrayLike | xarray.DataArray",
+    B: "ArrayLike | xarray.DataArray",
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "xarray.DataArray | float | None" = None,
+    aux_bottom_h: "xarray.DataArray | float | None" = None,
+    aux_top_data: "xarray.DataArray | float | None" = None,
+    aux_top_h: "xarray.DataArray | float | None" = None,
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def interpolate_hybrid_to_height_levels(
     data: "FieldList",
-    target_h: "ArrayLike",
+    target_h: "ArrayLike | FieldList | Field",
     t: "FieldList",
     q: "FieldList",
-    za: "FieldList",
-    sp: "FieldList",
-    A: "ArrayLike | None" = ...,
-    B: "ArrayLike | None" = ...,
-    alpha_top: str = ...,
-    h_type: str = ...,
-    h_reference: str = ...,
-    interpolation: str = ...,
-    aux_bottom_data: "ArrayLike | None" = ...,
-    aux_bottom_h: "ArrayLike | None" = ...,
-    aux_top_data: "ArrayLike | None" = ...,
-    aux_top_h: "ArrayLike | None" = ...,
+    zs: "FieldList | Field | None",
+    sp: "FieldList | Field",
+    A: "ArrayLike | None" = None,
+    B: "ArrayLike | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "float | FieldList | Field | None" = None,
+    aux_bottom_h: "float | FieldList | Field | None" = None,
+    aux_top_data: "float | FieldList | Field | None" = None,
+    aux_top_h: "float | FieldList | Field | None" = None,
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
 ) -> "FieldList": ...
 
 
+# the deprecated ``za`` keyword argument (instead of ``zs``)
+@overload
 def interpolate_hybrid_to_height_levels(
-    data: "ArrayLike | FieldList",
+    data: "ArrayLike",
     target_h: "ArrayLike",
-    t: "ArrayLike | FieldList",
-    q: "ArrayLike | FieldList",
-    za: "ArrayLike | FieldList",
-    sp: "ArrayLike | FieldList",
-    A: "ArrayLike | None" = None,
-    B: "ArrayLike | None" = None,
-    alpha_top: str = "ifs",
-    h_type: str = "geometric",
-    h_reference: str = "ground",
-    interpolation: str = "linear",
+    t: "ArrayLike",
+    q: "ArrayLike",
+    *,
+    sp: "ArrayLike",
+    za: "ArrayLike",
+    A: "ArrayLike",
+    B: "ArrayLike",
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
     aux_bottom_data: "ArrayLike | None" = None,
     aux_bottom_h: "ArrayLike | None" = None,
     aux_top_data: "ArrayLike | None" = None,
     aux_top_h: "ArrayLike | None" = None,
-    vertical_dim: int = 0,
-) -> "ArrayLike | FieldList":
+    vertical_dim: "int | None" = None,
+) -> "ArrayLike": ...
+
+
+@overload
+def interpolate_hybrid_to_height_levels(
+    data: "xarray.DataArray",
+    target_h: "ArrayLike | xarray.DataArray",
+    t: "xarray.DataArray",
+    q: "xarray.DataArray",
+    *,
+    sp: "xarray.DataArray | float",
+    za: "xarray.DataArray | float | None",
+    A: "ArrayLike | xarray.DataArray",
+    B: "ArrayLike | xarray.DataArray",
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "xarray.DataArray | float | None" = None,
+    aux_bottom_h: "xarray.DataArray | float | None" = None,
+    aux_top_data: "xarray.DataArray | float | None" = None,
+    aux_top_h: "xarray.DataArray | float | None" = None,
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def interpolate_hybrid_to_height_levels(
+    data: "FieldList",
+    target_h: "ArrayLike | FieldList | Field",
+    t: "FieldList",
+    q: "FieldList",
+    *,
+    sp: "FieldList | Field",
+    za: "FieldList | Field | None",
+    A: "ArrayLike | None" = None,
+    B: "ArrayLike | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "float | FieldList | Field | None" = None,
+    aux_bottom_h: "float | FieldList | Field | None" = None,
+    aux_top_data: "float | FieldList | Field | None" = None,
+    aux_top_h: "float | FieldList | Field | None" = None,
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
+) -> "FieldList": ...
+
+
+def interpolate_hybrid_to_height_levels(
+    data: "ArrayLike | xarray.DataArray | FieldList",
+    target_h: "ArrayLike | xarray.DataArray | FieldList | Field",
+    t: "ArrayLike | xarray.DataArray | FieldList",
+    q: "ArrayLike | xarray.DataArray | FieldList",
+    zs: "ArrayLike | xarray.DataArray | FieldList | Field | float | None" = _UNSET,
+    sp: "ArrayLike | xarray.DataArray | FieldList | Field | float" = _UNSET,
+    A: "ArrayLike | xarray.DataArray | None" = None,
+    B: "ArrayLike | xarray.DataArray | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_bottom_h: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_top_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_top_h: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+    *,
+    za: "ArrayLike | xarray.DataArray | FieldList | Field | float | None" = _UNSET,
+) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Interpolate data from hybrid full-levels (IFS model levels) to height levels.
 
     Parameters
     ----------
-    data : array-like | FieldList
+    data : array-like | xarray.DataArray | FieldList
         Data to be interpolated. Levels must be in ascending order with respect to the model
-        level number. The axis corresponding to the vertical coordinate is defined by
-        ``vertical_dim``.
-    target_h : array-like
-        Target height levels (m) to which ``data`` will be interpolated. Can be a scalar, a
-        1D array, or a multidimensional array whose non-vertical axes match those of ``data``.
+        level number. The axis, dimension or fields corresponding to the vertical coordinate
+        are defined by ``vertical_dim``.
+    target_h : array-like | xarray.DataArray | FieldList | Field
+        Target height levels (m) to which ``data`` will be interpolated. The accepted form depends
+        on the type of ``data``:
+
+        - array-like: a scalar, a 1D array, or a multidimensional array whose non-vertical
+          axes match those of ``data``.
+        - xarray.DataArray: a number, a list, a 1D array or a DataArray with the dimension
+          ``vertical_dim`` holding the target levels.
+        - FieldList: a number, a 1D array, or a Field/FieldList whose values are the target
+          heights.
+
         The type of the height and the reference level are defined by ``h_type`` and
         ``h_reference``.
-    t : array-like | FieldList
+    t : array-like | xarray.DataArray | FieldList
         Temperature on hybrid full-levels (K). Must have the same shape, level range and order
         as ``data``.
-    q : array-like | FieldList
+    q : array-like | xarray.DataArray | FieldList
         Specific humidity on hybrid full-levels (kg/kg). Must have the same shape, level range
         and order as ``t``.
-    za : array-like | FieldList
+    zs : array-like | xarray.DataArray | FieldList | Field | float | None
         Surface geopotential (m2/s2). Not used when ``h_type`` is ``"geopotential"`` and
         ``h_reference`` is ``"ground"``.
-    sp : array-like | FieldList
+    sp : array-like | xarray.DataArray | FieldList | Field | float
         Surface pressure (Pa).
-    A : array-like | None, optional
-        A-coefficients defining the hybrid levels. If None (default), must be resolvable from
-        metadata (FieldList only). See :func:`hybrid_level_parameters` for details.
-    B : array-like | None, optional
-        B-coefficients defining the hybrid levels. Must have the same size as ``A``. If None
-        (default), must be resolvable from metadata (FieldList only).
+    A : array-like | xarray.DataArray | None, optional
+        A-coefficients defining the hybrid levels. Required for array-like and xarray.DataArray
+        input. If None (default), must be resolvable from metadata (FieldList only).
+        See :func:`hybrid_level_parameters` for details.
+    B : array-like | xarray.DataArray | None, optional
+        B-coefficients defining the hybrid levels. Must have the same size as ``A``. Required
+        for array-like and xarray.DataArray input. If None (default), must be resolvable from
+        metadata (FieldList only).
     alpha_top : str, optional
         Option to initialise alpha at the top of the model atmosphere. Default is ``"ifs"``.
         See :func:`pressure_on_hybrid_levels` for details.
@@ -1157,26 +1469,43 @@ def interpolate_hybrid_to_height_levels(
     interpolation : str, optional
         Interpolation mode. Default is ``"linear"``. Possible values are ``"linear"``,
         ``"log"`` and ``"nearest"``.
-    aux_bottom_data : array-like | None, optional
+    aux_bottom_data : array-like | xarray.DataArray | float | FieldList | Field | None, optional
         Auxiliary data for interpolation to heights between the bottom hybrid full-level
-        and ``aux_bottom_h``.
-    aux_bottom_h : array-like | None, optional
+        and ``aux_bottom_h``. See the concrete implementations for details.
+    aux_bottom_h : array-like | xarray.DataArray | float | FieldList | Field | None, optional
         Heights (m) of ``aux_bottom_data``.
-    aux_top_data : array-like | None, optional
+    aux_top_data : array-like | xarray.DataArray | float | FieldList | Field | None, optional
         Auxiliary data for interpolation to heights above the top hybrid full-level and
-        below ``aux_top_h``.
-    aux_top_h : array-like | None, optional
+        below ``aux_top_h``. See the concrete implementations for details.
+    aux_top_h : array-like | xarray.DataArray | float | FieldList | Field | None, optional
         Heights (m) of ``aux_top_data``.
-    vertical_dim : int, optional
-        Axis corresponding to the vertical coordinate in the input and output arrays.
-        Default is 0. This keyword argument is not supported when the input data is FieldList.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``data``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in the
+          input and output arrays (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in the input and the output
+          (default: "z").
+        - FieldList: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
+    za : array-like | xarray.DataArray | FieldList | Field | float | None, optional
+        Deprecated keyword-only alias of ``zs``. Passing both ``za`` and ``zs`` raises a
+        TypeError.
+
+        .. deprecated:: 1.4.0
+            Use ``zs`` instead.
 
     Returns
     -------
-    array-like | FieldList
+    array-like | xarray.DataArray | FieldList
         Data interpolated to the target height levels. Values outside the available height
-        range are set to nan. The axis corresponding to the vertical coordinate is defined by
-        ``vertical_dim``.
+        range are set to nan. See the concrete implementations for details.
 
 
     See Also
@@ -1190,10 +1519,33 @@ def interpolate_hybrid_to_height_levels(
     depending on the type of the input arguments:
 
     - :py:meth:`earthkit.meteo.vertical.array.interpolate_hybrid_to_height_levels` for array-like
+    - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_hybrid_to_height_levels` for xarray.DataArray
     - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_hybrid_to_height_levels` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
     """
+    # ``zs`` and ``sp`` have a default only to allow ``za`` to replace ``zs``
+    if za is not _UNSET:
+        if zs is not _UNSET:
+            raise TypeError(
+                "interpolate_hybrid_to_height_levels() got both 'zs' and 'za'. "
+                "'za' is a deprecated alias of 'zs', use 'zs' only"
+            )
+        warnings.warn(
+            deprecation.DeprecatedWarning(
+                "interpolate_hybrid_to_height_levels(za=...)",
+                deprecated_in="1.4.0",
+                removed_in=None,
+                details="Use 'zs' instead of 'za'.",
+            ),
+            stacklevel=2,
+        )
+        zs = za
+    elif zs is _UNSET:
+        raise TypeError("interpolate_hybrid_to_height_levels() missing required argument: 'zs'")
+    if sp is _UNSET:
+        raise TypeError("interpolate_hybrid_to_height_levels() missing required argument: 'sp'")
+
     _kwargs = dict(
         A=A,
         B=B,
@@ -1206,10 +1558,10 @@ def interpolate_hybrid_to_height_levels(
         aux_top_data=aux_top_data,
         aux_top_h=aux_top_h,
     )
-    if vertical_dim != 0:
-        _kwargs["vertical_dim"] = vertical_dim
-    return dispatch(interpolate_hybrid_to_height_levels, xarray=False, fieldlist=True, array=True)(
-        data, target_h, t, q, za, sp, **_kwargs
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
+
+    return dispatch(interpolate_hybrid_to_height_levels, xarray=True, fieldlist=True, array=True)(
+        data, target_h, t, q, zs, sp, **_kwargs
     )
 
 
@@ -1218,39 +1570,7 @@ def interpolate_pressure_to_height_levels(
     data: "ArrayLike",
     target_h: "ArrayLike",
     z: "ArrayLike",
-    zs: "ArrayLike",
-    h_type: str = ...,
-    h_reference: str = ...,
-    interpolation: str = ...,
-    aux_bottom_data: "ArrayLike | None" = ...,
-    aux_bottom_h: "ArrayLike | None" = ...,
-    aux_top_data: "ArrayLike | None" = ...,
-    aux_top_h: "ArrayLike | None" = ...,
-    vertical_dim: int = ...,
-) -> "ArrayLike": ...
-
-
-@overload
-def interpolate_pressure_to_height_levels(
-    data: "FieldList",
-    target_h: "ArrayLike",
-    z: "FieldList",
-    zs: "FieldList",
-    h_type: str = ...,
-    h_reference: str = ...,
-    interpolation: str = ...,
-    aux_bottom_data: "ArrayLike | None" = ...,
-    aux_bottom_h: "ArrayLike | None" = ...,
-    aux_top_data: "ArrayLike | None" = ...,
-    aux_top_h: "ArrayLike | None" = ...,
-) -> "FieldList": ...
-
-
-def interpolate_pressure_to_height_levels(
-    data: "ArrayLike | FieldList",
-    target_h: "ArrayLike",
-    z: "ArrayLike | FieldList",
-    zs: "ArrayLike | FieldList | None" = None,
+    zs: "ArrayLike | None" = None,
     h_type: Literal["geometric", "geopotential"] = "geometric",
     h_reference: Literal["ground", "sea"] = "ground",
     interpolation: Literal["linear", "log", "nearest"] = "linear",
@@ -1258,24 +1578,84 @@ def interpolate_pressure_to_height_levels(
     aux_bottom_h: "ArrayLike | None" = None,
     aux_top_data: "ArrayLike | None" = None,
     aux_top_h: "ArrayLike | None" = None,
-    vertical_dim: int = 0,
-) -> "ArrayLike | FieldList":
+    vertical_dim: "int | None" = None,
+) -> "ArrayLike": ...
+
+
+@overload
+def interpolate_pressure_to_height_levels(
+    data: "xarray.DataArray",
+    target_h: "ArrayLike | xarray.DataArray",
+    z: "xarray.DataArray",
+    zs: "xarray.DataArray | float | None" = None,
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "xarray.DataArray | float | None" = None,
+    aux_bottom_h: "xarray.DataArray | float | None" = None,
+    aux_top_data: "xarray.DataArray | float | None" = None,
+    aux_top_h: "xarray.DataArray | float | None" = None,
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def interpolate_pressure_to_height_levels(
+    data: "FieldList",
+    target_h: "ArrayLike | FieldList | Field",
+    z: "FieldList",
+    zs: "FieldList | Field | None" = None,
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "float | FieldList | Field | None" = None,
+    aux_bottom_h: "float | FieldList | Field | None" = None,
+    aux_top_data: "float | FieldList | Field | None" = None,
+    aux_top_h: "float | FieldList | Field | None" = None,
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
+) -> "FieldList": ...
+
+
+def interpolate_pressure_to_height_levels(
+    data: "ArrayLike | xarray.DataArray | FieldList",
+    target_h: "ArrayLike | xarray.DataArray | FieldList | Field",
+    z: "ArrayLike | xarray.DataArray | FieldList",
+    zs: "ArrayLike | xarray.DataArray | FieldList | Field | float | None" = None,
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_bottom_h: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_top_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_top_h: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Interpolate data from pressure levels to height levels.
 
     Parameters
     ----------
-    data : array-like | FieldList
+    data : array-like | xarray.DataArray | FieldList
         Data to be interpolated. Levels must be monotonic (ascending or descending with
-        respect to pressure). The axis corresponding to the vertical coordinate is defined
-        by ``vertical_dim``.
-    target_h : array-like
-        Target height levels (m) to which ``data`` will be interpolated. Can be a scalar, a
-        1D array, or a multidimensional array whose non-vertical axes match those of ``data``.
+        respect to pressure). The axis, dimension or fields corresponding to the vertical
+        coordinate are defined by ``vertical_dim``.
+    target_h : array-like | xarray.DataArray | FieldList | Field
+        Target height levels (m) to which ``data`` will be interpolated. The accepted form depends
+        on the type of ``data``:
+
+        - array-like: a scalar, a 1D array, or a multidimensional array whose non-vertical
+          axes match those of ``data``.
+        - xarray.DataArray: a number, a list, a 1D array or a DataArray with the dimension
+          ``vertical_dim`` holding the target levels.
+        - FieldList: a number, a 1D array, or a Field/FieldList whose values are the target
+          heights.
+
         The type of the height and the reference level are defined by ``h_type`` and
         ``h_reference``.
-    z : array-like | FieldList
+    z : array-like | xarray.DataArray | FieldList
         Geopotential (m2/s2) on the same pressure levels as ``data``.
-    zs : array-like | FieldList | None
+    zs : array-like | xarray.DataArray | FieldList | Field | float | None
         Surface geopotential (m2/s2). Only used when ``h_reference`` is ``"ground"``.
     h_type : str, optional
         Type of height. Default is ``"geometric"``. Possible values are ``"geometric"`` and
@@ -1286,26 +1666,37 @@ def interpolate_pressure_to_height_levels(
     interpolation : str, optional
         Interpolation mode. Default is ``"linear"``. Possible values are ``"linear"``,
         ``"log"`` and ``"nearest"``.
-    aux_bottom_data : array-like | None, optional
+    aux_bottom_data : array-like | xarray.DataArray | float | FieldList | Field | None, optional
         Auxiliary data for interpolation to heights between the bottom pressure level and
-        ``aux_bottom_h``.
-    aux_bottom_h : array-like | None, optional
+        ``aux_bottom_h``. See the concrete implementations for details.
+    aux_bottom_h : array-like | xarray.DataArray | float | FieldList | Field | None, optional
         Heights (m) of ``aux_bottom_data``.
-    aux_top_data : array-like | None, optional
+    aux_top_data : array-like | xarray.DataArray | float | FieldList | Field | None, optional
         Auxiliary data for interpolation to heights between the top pressure level and
-        ``aux_top_h``.
-    aux_top_h : array-like | None, optional
+        ``aux_top_h``. See the concrete implementations for details.
+    aux_top_h : array-like | xarray.DataArray | float | FieldList | Field | None, optional
         Heights (m) of ``aux_top_data``.
-    vertical_dim : int, optional
-        Axis corresponding to the vertical coordinate in the input and output arrays.
-        Default is 0. This keyword argument is not supported when the input data is FieldList.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``data``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in the
+          input and output arrays (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in the input and the output
+          (default: "z").
+        - FieldList: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
 
     Returns
     -------
-    array-like | FieldList
+    array-like | xarray.DataArray | FieldList
         Data interpolated to the target height levels. Values outside the available height
-        range are set to nan. The axis corresponding to the vertical coordinate is defined by
-        ``vertical_dim``.
+        range are set to nan. See the concrete implementations for details.
 
 
     See Also
@@ -1319,9 +1710,10 @@ def interpolate_pressure_to_height_levels(
     depending on the type of the input arguments:
 
     - :py:meth:`earthkit.meteo.vertical.array.interpolate_pressure_to_height_levels` for array-like
+    - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_pressure_to_height_levels` for xarray.DataArray
     - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_pressure_to_height_levels` for FieldList
 
-    The function returns an object of the same type as the input arguments.
+    The function returns an object of the same type as the ``data`` argument.
     """
     _kwargs = dict(
         h_type=h_type,
@@ -1332,10 +1724,9 @@ def interpolate_pressure_to_height_levels(
         aux_top_data=aux_top_data,
         aux_top_h=aux_top_h,
     )
-    if vertical_dim != 0:
-        _kwargs["vertical_dim"] = vertical_dim
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
 
-    return dispatch(interpolate_pressure_to_height_levels, xarray=False, fieldlist=True, array=True)(
+    return dispatch(interpolate_pressure_to_height_levels, xarray=True, fieldlist=True, array=True)(
         data, target_h, z, zs, **_kwargs
     )
 
@@ -1345,12 +1736,13 @@ def interpolate_monotonic(
     data: "ArrayLike",
     coords: "ArrayLike",
     target_coords: "ArrayLike",
-    interpolation: str = "linear",
-    aux_min_level_data=None,
-    aux_min_level_coord=None,
-    aux_max_level_data=None,
-    aux_max_level_coord=None,
-    vertical_dim=None,
+    coord_type: None = None,
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_min_level_data: "ArrayLike | None" = None,
+    aux_min_level_coord: "ArrayLike | None" = None,
+    aux_max_level_data: "ArrayLike | None" = None,
+    aux_max_level_coord: "ArrayLike | None" = None,
+    vertical_dim: "int | None" = None,
 ) -> "ArrayLike": ...
 
 
@@ -1358,10 +1750,14 @@ def interpolate_monotonic(
 def interpolate_monotonic(
     data: "xarray.DataArray",
     coords: "xarray.DataArray",
-    target_coords: "ArrayLike",
-    coord_type: str | None = None,
-    interpolation: str = "linear",
-    vertical_dim=None,
+    target_coords: "ArrayLike | xarray.DataArray",
+    coord_type: "str | None" = None,
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_min_level_data: "xarray.DataArray | float | None" = None,
+    aux_min_level_coord: "xarray.DataArray | float | None" = None,
+    aux_max_level_data: "xarray.DataArray | float | None" = None,
+    aux_max_level_coord: "xarray.DataArray | float | None" = None,
+    vertical_dim: "str | None" = None,
 ) -> "xarray.DataArray": ...
 
 
@@ -1369,28 +1765,31 @@ def interpolate_monotonic(
 def interpolate_monotonic(
     data: "FieldList",
     coords: "ArrayLike | FieldList",
-    target_coords: "ArrayLike | FieldList",
-    coord_type: str | None = None,
-    interpolation: str = "linear",
-    aux_min_level_data=None,
-    aux_min_level_coord=None,
-    aux_max_level_data=None,
-    aux_max_level_coord=None,
+    target_coords: "ArrayLike | FieldList | Field",
+    coord_type: "str | None" = None,
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_min_level_data: "float | FieldList | Field | None" = None,
+    aux_min_level_coord: "float | FieldList | Field | None" = None,
+    aux_max_level_data: "float | FieldList | Field | None" = None,
+    aux_max_level_coord: "float | FieldList | Field | None" = None,
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
 ) -> "FieldList": ...
 
 
 def interpolate_monotonic(
     data: "ArrayLike | xarray.DataArray | FieldList",
     coords: "ArrayLike | xarray.DataArray | FieldList",
-    target_coords: "ArrayLike | xarray.DataArray | FieldList",
-    coord_type: str | None = None,
-    interpolation: str = "linear",
-    aux_min_level_data=None,
-    aux_min_level_coord=None,
-    aux_max_level_data=None,
-    aux_max_level_coord=None,
-    vertical_dim=None,
-):
+    target_coords: "ArrayLike | xarray.DataArray | FieldList | Field",
+    coord_type: "str | None" = None,
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_min_level_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_min_level_coord: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_max_level_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_max_level_coord: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Interpolate data between the same type of monotonic coordinate levels.
 
     Parameters
@@ -1399,28 +1798,37 @@ def interpolate_monotonic(
         Data to be interpolated. Must have at least two fields/elements.
     coords: array-like | xarray.DataArray | FieldList
         Vertical coordinates related to ``data``.
-    target_coords: array-like | xarray.DataArray | FieldList
-        Target coordinate levels to which ``data`` will be interpolated.
+    target_coords: array-like | xarray.DataArray | FieldList | Field
+        Target coordinate levels to which ``data`` will be interpolated. See the concrete
+        implementations for details.
     coord_type: str | None, optional
-        Type of the coordinate levels. This keyword argument is not supported
-        when the input data is ArrayLike.
-    interpolation: str, optional
-        Interpolation mode ("linear", "log", or "nearest").
-    aux_min_level_data: optional
-        Auxiliary data for minimum level extrapolation. This keyword argument is not supported
-        when the input data is Xarray..
-    aux_min_level_coord: optional
-        Coordinates of auxiliary minimum level data. This keyword argument is not supported
-        when the input data is Xarray.
-    aux_max_level_data: optional
-        Auxiliary data for maximum level extrapolation. This keyword argument is not supported
-        when the input data is Xarray.
-    aux_max_level_coord: optional
-        Coordinates of auxiliary maximum level data. This keyword argument is not supported
-        when the input data is Xarray.
+        Type of the coordinate levels. Required for FieldList input (it defines the level type
+        of the output). It is accepted but currently unused for xarray.DataArray input. It is
+        not supported when the input data is array-like.
+    interpolation: {"linear", "log", "nearest"}, optional
+        Interpolation mode.
+    aux_min_level_data: array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Auxiliary data for minimum level extrapolation. See the concrete implementations for details.
+    aux_min_level_coord: array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Coordinates of auxiliary minimum level data.
+    aux_max_level_data: array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Auxiliary data for maximum level extrapolation. See the concrete implementations for details.
+    aux_max_level_coord: array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Coordinates of auxiliary maximum level data.
     vertical_dim: int | str | None, optional
-        Vertical dimension specification. This keyword argument is not supported when the input
-        data is FieldList.
+        Vertical dimension specification. The accepted form depends on the type of ``data``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in
+          ``data`` and ``coords`` (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in ``data`` (default: "z").
+        - FieldList: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
 
     Returns
     -------
@@ -1447,39 +1855,122 @@ def interpolate_monotonic(
         aux_max_level_data=aux_max_level_data,
         aux_max_level_coord=aux_max_level_coord,
     )
-
-    if vertical_dim is not None:
-        _kwargs["vertical_dim"] = vertical_dim
-    if coord_type is not None:
-        _kwargs["coord_type"] = coord_type
+    _add_optional(_kwargs, vertical_dim=vertical_dim, coord_type=coord_type, column_keys=column_keys)
 
     return dispatch(interpolate_monotonic, xarray=True, fieldlist=True, array=True)(
         data, coords, target_coords, **_kwargs
     )
 
 
-def interpolate_to_pressure_levels(data, p, target_p, target_p_units="Pa", interpolation="linear", vertical_dim="z"):
+@overload
+def interpolate_to_pressure_levels(
+    data: "ArrayLike",
+    p: "ArrayLike",
+    target_p: "ArrayLike",
+    target_p_units: Literal["Pa", "hPa"] = "Pa",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    vertical_dim: "int | None" = None,
+    aux_min_level_data: "ArrayLike | None" = None,
+    aux_min_level_coord: "ArrayLike | None" = None,
+    aux_max_level_data: "ArrayLike | None" = None,
+    aux_max_level_coord: "ArrayLike | None" = None,
+) -> "ArrayLike": ...
+
+
+@overload
+def interpolate_to_pressure_levels(
+    data: "xarray.DataArray",
+    p: "xarray.DataArray",
+    target_p: "ArrayLike",
+    target_p_units: Literal["Pa", "hPa"] = "Pa",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    vertical_dim: "str | None" = None,
+    aux_min_level_data: "xarray.DataArray | float | None" = None,
+    aux_min_level_coord: "xarray.DataArray | float | None" = None,
+    aux_max_level_data: "xarray.DataArray | float | None" = None,
+    aux_max_level_coord: "xarray.DataArray | float | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def interpolate_to_pressure_levels(
+    data: "FieldList",
+    p: "FieldList | Field | None" = None,
+    target_p: "ArrayLike | None" = None,
+    target_p_units: Literal["Pa", "hPa"] = "Pa",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    vertical_dim: None = None,
+    aux_min_level_data: "float | FieldList | Field | None" = None,
+    aux_min_level_coord: "float | FieldList | Field | None" = None,
+    aux_max_level_data: "float | FieldList | Field | None" = None,
+    aux_max_level_coord: "float | FieldList | Field | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "FieldList": ...
+
+
+def interpolate_to_pressure_levels(
+    data: "ArrayLike | xarray.DataArray | FieldList",
+    p: "ArrayLike | xarray.DataArray | FieldList | Field | None" = None,
+    target_p: "ArrayLike | None" = None,
+    target_p_units: Literal["Pa", "hPa"] = "Pa",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    vertical_dim: "int | str | None" = None,
+    aux_min_level_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_min_level_coord: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_max_level_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_max_level_coord: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Interpolate data to pressure levels.
 
     Parameters
     ----------
-    data: xarray.DataArray
+    data: array-like | xarray.DataArray | FieldList
         Data to be interpolated.
-    p:  xarray.DataArray
-        Pressure coordinate of ``data``.
-    target_p: ArrayLike
-        Target pressure levels.
-    target_p_units: str, optional
+    p: array-like | xarray.DataArray | FieldList | Field | None
+        Pressure coordinate of ``data``. It is required for array-like and xarray.DataArray
+        input. For FieldList input it can be None (default), in which case the pressure is
+        taken from the level metadata of ``data``, which must be on pressure levels.
+    target_p: array-like
+        Target pressure levels. Required.
+    target_p_units: {"Pa", "hPa"}, optional
         Units of ``target_p`` (default: "Pa").
-    interpolation: str, optional
+    interpolation: {"linear", "log", "nearest"}, optional
         Interpolation mode (default: "linear").
-    vertical_dim: str, optional
-        Vertical dimension (default: "z").
+    vertical_dim: int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``data``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in
+          ``data`` and ``p`` (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in ``data`` (default: "z").
+        - FieldList: this keyword argument is not supported.
+
+    aux_min_level_data: array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Auxiliary data for interpolation to target levels below the minimum level of ``p``.
+        See the concrete implementations for details.
+    aux_min_level_coord: array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Pressure (Pa) of ``aux_min_level_data``.
+    aux_max_level_data: array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Auxiliary data for interpolation to target levels above the maximum level of ``p``.
+        See the concrete implementations for details.
+    aux_max_level_coord: array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Pressure (Pa) of ``aux_max_level_data``.
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
 
     Returns
     -------
-    xarray.DataArray
+    array-like | xarray.DataArray | FieldList
         Interpolated data at target pressure levels.
+
+
+    See Also
+    --------
+    interpolate_monotonic
 
 
     Implementations
@@ -1487,42 +1978,113 @@ def interpolate_to_pressure_levels(data, p, target_p, target_p_units="Pa", inter
     :func:`interpolate_to_pressure_levels` calls one of the following implementations
     depending on the type of the input arguments:
 
+    - :py:meth:`earthkit.meteo.vertical.array.interpolate_to_pressure_levels` for array-like
     - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_to_pressure_levels` for xarray.DataArray
+    - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_to_pressure_levels` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
 
     """
-    return dispatch(interpolate_to_pressure_levels, xarray=True, fieldlist=False, array=False)(
-        data,
-        p,
-        target_p,
+    _kwargs = dict(
         target_p_units=target_p_units,
         interpolation=interpolation,
-        vertical_dim=vertical_dim,
+        aux_min_level_data=aux_min_level_data,
+        aux_min_level_coord=aux_min_level_coord,
+        aux_max_level_data=aux_max_level_data,
+        aux_max_level_coord=aux_max_level_coord,
+    )
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
+
+    return dispatch(interpolate_to_pressure_levels, xarray=True, fieldlist=True, array=True)(
+        data, p, target_p, **_kwargs
     )
 
 
-def interpolate_sleve_to_coord_levels(data, h, coord, target_coords, folding_mode="undef_fold", vertical_dim="z"):
+@overload
+def interpolate_sleve_to_coord_levels(
+    data: "ArrayLike",
+    h: "ArrayLike",
+    coord: "ArrayLike",
+    target_coords: "ArrayLike",
+    folding_mode: Literal["low_fold", "high_fold", "undef_fold"] = "undef_fold",
+    vertical_dim: "int | None" = None,
+    coord_type: None = None,
+) -> "ArrayLike": ...
+
+
+@overload
+def interpolate_sleve_to_coord_levels(
+    data: "xarray.DataArray",
+    h: "xarray.DataArray",
+    coord: "xarray.DataArray",
+    target_coords: "ArrayLike",
+    folding_mode: Literal["low_fold", "high_fold", "undef_fold"] = "undef_fold",
+    vertical_dim: "str | None" = None,
+    coord_type: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def interpolate_sleve_to_coord_levels(
+    data: "FieldList",
+    h: "FieldList",
+    coord: "FieldList",
+    target_coords: "ArrayLike",
+    folding_mode: Literal["low_fold", "high_fold", "undef_fold"] = "undef_fold",
+    vertical_dim: None = None,
+    *,
+    coord_type: str,
+    column_keys: "list[str] | None" = None,
+) -> "FieldList": ...
+
+
+def interpolate_sleve_to_coord_levels(
+    data: "ArrayLike | xarray.DataArray | FieldList",
+    h: "ArrayLike | xarray.DataArray | FieldList",
+    coord: "ArrayLike | xarray.DataArray | FieldList",
+    target_coords: "ArrayLike",
+    folding_mode: Literal["low_fold", "high_fold", "undef_fold"] = "undef_fold",
+    vertical_dim: "int | str | None" = None,
+    coord_type: "str | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Interpolate data from SLEVE levels to coordinate levels.
 
     Parameters
     ----------
-    data: xarray.DataArray
+    data: array-like | xarray.DataArray | FieldList
         Data on SLEVE levels.
-    h: xarray.DataArray
-        SLEVE coordinate values.
-    coord: xarray.DataArray
-        Reference coordinate values.
-    target_coords: ArrayLike
+    h: array-like | xarray.DataArray | FieldList
+        Height (m) on the levels of ``data``. Used to select the layer when the target is found
+        more than once along the vertical.
+    coord: array-like | xarray.DataArray | FieldList
+        Reference coordinate values on the levels of ``data``.
+    target_coords: array-like
         Target coordinate levels.
-    folding_mode: str, optional
+    folding_mode: {"low_fold", "high_fold", "undef_fold"}, optional
         Folding mode (default: "undef_fold").
-    vertical_dim: str, optional
-        Vertical dimension (default: "z").
+    vertical_dim: int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``data``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in
+          the inputs (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in ``data`` (default: "z").
+        - FieldList: this keyword argument is not supported.
+
+    coord_type: str | None, optional
+        Type of the coordinate levels. Required for FieldList input (it defines the level type
+        of the output). It is accepted but currently unused for xarray.DataArray input. It is
+        not supported when the input data is array-like.
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
 
     Returns
     -------
-    xarray.DataArray
+    array-like | xarray.DataArray | FieldList
         Interpolated data at target coordinate levels.
 
 
@@ -1531,41 +2093,103 @@ def interpolate_sleve_to_coord_levels(data, h, coord, target_coords, folding_mod
     :func:`interpolate_sleve_to_coord_levels` calls one of the following implementations
     depending on the type of the input arguments:
 
+    - :py:meth:`earthkit.meteo.vertical.array.interpolate_sleve_to_coord_levels` for array-like
     - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_sleve_to_coord_levels` for xarray.DataArray
+    - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_sleve_to_coord_levels` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
 
     """
-    return dispatch(interpolate_sleve_to_coord_levels, xarray=True, fieldlist=False, array=False)(
-        data, h, coord, target_coords, folding_mode=folding_mode, vertical_dim=vertical_dim
+    _kwargs = dict(folding_mode=folding_mode)
+    _add_optional(_kwargs, vertical_dim=vertical_dim, coord_type=coord_type, column_keys=column_keys)
+
+    return dispatch(interpolate_sleve_to_coord_levels, xarray=True, fieldlist=True, array=True)(
+        data, h, coord, target_coords, **_kwargs
     )
 
 
+@overload
 def interpolate_sleve_to_theta_levels(
-    data, g, theta, target_theta, target_t_units="K", folding_mode="undef_fold", vertical_dim="z"
-):
+    data: "ArrayLike",
+    h: "ArrayLike",
+    theta: "ArrayLike",
+    target_theta: "ArrayLike",
+    target_t_units: Literal["K", "cK"] = "K",
+    folding_mode: Literal["low_fold", "high_fold", "undef_fold"] = "undef_fold",
+    vertical_dim: "int | None" = None,
+) -> "ArrayLike": ...
+
+
+@overload
+def interpolate_sleve_to_theta_levels(
+    data: "xarray.DataArray",
+    h: "xarray.DataArray",
+    theta: "xarray.DataArray",
+    target_theta: "ArrayLike",
+    target_t_units: Literal["K", "cK"] = "K",
+    folding_mode: Literal["low_fold", "high_fold", "undef_fold"] = "undef_fold",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def interpolate_sleve_to_theta_levels(
+    data: "FieldList",
+    h: "FieldList",
+    theta: "FieldList",
+    target_theta: "ArrayLike",
+    target_t_units: Literal["K", "cK"] = "K",
+    folding_mode: Literal["low_fold", "high_fold", "undef_fold"] = "undef_fold",
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
+) -> "FieldList": ...
+
+
+def interpolate_sleve_to_theta_levels(
+    data: "ArrayLike | xarray.DataArray | FieldList",
+    h: "ArrayLike | xarray.DataArray | FieldList",
+    theta: "ArrayLike | xarray.DataArray | FieldList",
+    target_theta: "ArrayLike",
+    target_t_units: Literal["K", "cK"] = "K",
+    folding_mode: Literal["low_fold", "high_fold", "undef_fold"] = "undef_fold",
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Interpolate data from SLEVE levels to theta (potential temperature) levels.
 
     Parameters
     ----------
-    data: xarray.DataArray
+    data: array-like | xarray.DataArray | FieldList
         Data on SLEVE levels.
-    g: xarray.DataArray
-        Gravity or related SLEVE parameter.
-    theta: xarray.DataArray
-        Reference theta values.
-    target_theta: ArrayLike
+    h: array-like | xarray.DataArray | FieldList
+        Height (m) on the levels of ``data``. Used to select the layer when the target is found
+        more than once along the vertical.
+    theta: array-like | xarray.DataArray | FieldList
+        Potential temperature (K) on the levels of ``data``.
+    target_theta: array-like
         Target theta levels.
-    target_t_units: str, optional
+    target_t_units: {"K", "cK"}, optional
         Units of target theta (default: "K").
-    folding_mode: str, optional
+    folding_mode: {"low_fold", "high_fold", "undef_fold"}, optional
         Folding mode (default: "undef_fold").
-    vertical_dim: str, optional
-        Vertical dimension (default: "z").
+    vertical_dim: int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``data``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in
+          the inputs (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in ``data`` (default: "z").
+        - FieldList: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
 
     Returns
     -------
-    xarray.DataArray
+    array-like | xarray.DataArray | FieldList
         Interpolated data at target theta levels.
 
 
@@ -1574,19 +2198,18 @@ def interpolate_sleve_to_theta_levels(
     :func:`interpolate_sleve_to_theta_levels` calls one of the following implementations
     depending on the type of the input arguments:
 
+    - :py:meth:`earthkit.meteo.vertical.array.interpolate_sleve_to_theta_levels` for array-like
     - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_sleve_to_theta_levels` for xarray.DataArray
+    - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_sleve_to_theta_levels` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
 
     """
-    return dispatch(interpolate_sleve_to_theta_levels, xarray=True, fieldlist=False, array=False)(
-        data,
-        g,
-        theta,
-        target_theta,
-        target_t_units=target_t_units,
-        folding_mode=folding_mode,
-        vertical_dim=vertical_dim,
+    _kwargs = dict(target_t_units=target_t_units, folding_mode=folding_mode)
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
+
+    return dispatch(interpolate_sleve_to_theta_levels, xarray=True, fieldlist=True, array=True)(
+        data, h, theta, target_theta, **_kwargs
     )
 
 
@@ -1596,6 +2219,7 @@ def extrapolate_temperature_to_pressure_levels_below_surface(
     h_sfc: "ArrayLike",
     p_sfc: "ArrayLike",
     target_p: "ArrayLike",
+    vertical_dim: "int | None" = None,
 ) -> "ArrayLike": ...
 
 
@@ -1604,25 +2228,30 @@ def extrapolate_temperature_to_pressure_levels_below_surface(
     t_sfc: "xarray.DataArray",
     h_sfc: "xarray.DataArray",
     p_sfc: "xarray.DataArray",
-    target_p: "ArrayLike",
+    target_p: "xarray.DataArray | ArrayLike",
+    vertical_dim: "str | None" = None,
 ) -> "xarray.DataArray": ...
 
 
 @overload
 def extrapolate_temperature_to_pressure_levels_below_surface(
     t_sfc: "FieldList | Field",
-    h_sfc: "FieldList | Field",
-    p_sfc: "FieldList | Field",
-    target_p: "ArrayLike",
-) -> "FieldList": ...
+    h_sfc: "FieldList | Field | float",
+    p_sfc: "FieldList | Field | float",
+    target_p: "ArrayLike | FieldList | Field",
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
+) -> "FieldList | Field": ...
 
 
 def extrapolate_temperature_to_pressure_levels_below_surface(
     t_sfc: "ArrayLike | xarray.DataArray | FieldList | Field",
-    h_sfc: "ArrayLike | xarray.DataArray | FieldList | Field",
-    p_sfc: "ArrayLike | xarray.DataArray | FieldList | Field",
-    target_p: "ArrayLike",
-) -> "ArrayLike | xarray.DataArray | FieldList":
+    h_sfc: "ArrayLike | xarray.DataArray | FieldList | Field | float",
+    p_sfc: "ArrayLike | xarray.DataArray | FieldList | Field | float",
+    target_p: "ArrayLike | xarray.DataArray | FieldList | Field",
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList | Field":
     r"""Extrapolate temperature from the surface to pressure levels below the surface.
 
     *New in version 1.2.0*
@@ -1631,25 +2260,52 @@ def extrapolate_temperature_to_pressure_levels_below_surface(
     ----------
     t_sfc : array-like | xarray.DataArray | FieldList | Field
         Surface temperature (K).
-    h_sfc : array-like | xarray.DataArray | FieldList | Field
-        Surface height above sea level (m).
-    p_sfc : array-like | xarray.DataArray | FieldList | Field
-        Surface pressure (Pa).
-    target_p : array-like
-        Target pressure(s) (Pa). The accepted form depends on the type of the other
-        arguments:
+    h_sfc : array-like | xarray.DataArray | FieldList | Field | float
+        Surface height above sea level (m). For FieldList input it can also be a number or a
+        single Field (used for every field of ``t_sfc``).
+    p_sfc : array-like | xarray.DataArray | FieldList | Field | float
+        Surface pressure (Pa). For FieldList input it can also be a number or a single Field
+        (used for every field of ``t_sfc``).
+    target_p : array-like | xarray.DataArray | FieldList | Field
+        Target pressure(s) (Pa). The accepted form depends on the type of ``t_sfc``:
 
-        - array-like: a scalar or a 1D array of pressure levels. In the 1D case a new
-          leading vertical axis is added to the result.
-        - xarray.DataArray: a scalar or a DataArray with a level dimension, e.g.
+        - array-like: a scalar, a list or a 1D array of pressure levels (in the list/1D case a
+          new vertical axis is added to the result, see ``vertical_dim``), or a
+          multidimensional array broadcastable against the surface fields.
+        - xarray.DataArray: a scalar, a list or a 1D array of pressure levels (in the list/1D
+          case a new leading level dimension, named ``vertical_dim``, is added to the result),
+          or a DataArray broadcast against the other inputs following xarray rules, e.g.
           ``xr.DataArray([85000.0, 100000.0], dims="z")``.
-        - FieldList/Field: a single number.
+        - FieldList/Field: a number, a list or a 1D array of pressure levels (used for every
+          field of ``t_sfc``), or a FieldList or a Field with the values of the target pressures,
+          paired with ``t_sfc`` by metadata. The levels of the result are in the order of the
+          targets.
+
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification, used when ``target_p`` is a list or a 1D array. The
+        accepted form depends on the type of ``t_sfc``:
+
+        - array-like: the position of the new vertical axis in the result (default: 0, the first
+          axis). It is ignored when ``target_p`` is a scalar or a multidimensional array.
+        - xarray.DataArray: the name of the new level dimension (default: "z"). It is not used
+          when ``target_p`` is a scalar or a DataArray.
+        - FieldList/Field: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column,
+        and ``h_sfc``, ``p_sfc`` and ``target_p`` are paired with ``t_sfc`` by them.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
 
     Returns
     -------
-    array-like | xarray.DataArray | FieldList
-        Temperature (K) on the target pressure(s). The result has the same type as
-        ``t_sfc``.
+    array-like | xarray.DataArray | FieldList | Field
+        Temperature (K) on the target pressure(s). For array-like and xarray.DataArray
+        input the result has the same type as ``t_sfc``. For FieldList and Field input the result
+        has the level type pressure and the level in hPa. It is a Field when ``t_sfc`` is a single
+        Field and ``target_p`` a single number, otherwise a FieldList.
 
 
     The computation implements the FULL-POS scheme [FULL-POS-CY46T1R1]_:
@@ -1688,12 +2344,16 @@ def extrapolate_temperature_to_pressure_levels_below_surface(
     - :py:meth:`earthkit.meteo.vertical.xarray.extrapolate_temperature_to_pressure_levels_below_surface`
       for xarray.DataArray
     - :py:meth:`earthkit.meteo.vertical.fieldlist.extrapolate_temperature_to_pressure_levels_below_surface`
-      for FieldList
+      for FieldList and Field
 
-    The function returns an object of the same type as the ``t_sfc`` argument.
+    The function returns an object of the same type as the ``t_sfc`` argument, except for a Field
+    ``t_sfc`` and a ``target_p`` that is not a single number, which gives a FieldList.
     """
-    return dispatch(extrapolate_temperature_to_pressure_levels_below_surface, xarray=True, fieldlist=True, array=True)(
-        t_sfc, h_sfc, p_sfc, target_p
+    _kwargs: dict = {}
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
+
+    return _dispatch_extrapolate(
+        extrapolate_temperature_to_pressure_levels_below_surface, t_sfc, h_sfc, p_sfc, target_p, **_kwargs
     )
 
 
@@ -1703,6 +2363,7 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     h_sfc: "ArrayLike",
     p_sfc: "ArrayLike",
     target_p: "ArrayLike",
+    vertical_dim: "int | None" = None,
 ) -> "ArrayLike": ...
 
 
@@ -1711,25 +2372,30 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     t_sfc: "xarray.DataArray",
     h_sfc: "xarray.DataArray",
     p_sfc: "xarray.DataArray",
-    target_p: "ArrayLike",
+    target_p: "xarray.DataArray | ArrayLike",
+    vertical_dim: "str | None" = None,
 ) -> "xarray.DataArray": ...
 
 
 @overload
 def extrapolate_geopotential_to_pressure_levels_below_surface(
     t_sfc: "FieldList | Field",
-    h_sfc: "FieldList | Field",
-    p_sfc: "FieldList | Field",
-    target_p: "ArrayLike",
-) -> "FieldList": ...
+    h_sfc: "FieldList | Field | float",
+    p_sfc: "FieldList | Field | float",
+    target_p: "ArrayLike | FieldList | Field",
+    vertical_dim: None = None,
+    column_keys: "list[str] | None" = None,
+) -> "FieldList | Field": ...
 
 
 def extrapolate_geopotential_to_pressure_levels_below_surface(
     t_sfc: "ArrayLike | xarray.DataArray | FieldList | Field",
-    h_sfc: "ArrayLike | xarray.DataArray | FieldList | Field",
-    p_sfc: "ArrayLike | xarray.DataArray | FieldList | Field",
-    target_p: "ArrayLike",
-) -> "ArrayLike | xarray.DataArray | FieldList":
+    h_sfc: "ArrayLike | xarray.DataArray | FieldList | Field | float",
+    p_sfc: "ArrayLike | xarray.DataArray | FieldList | Field | float",
+    target_p: "ArrayLike | xarray.DataArray | FieldList | Field",
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList | Field":
     r"""Extrapolate geopotential from the surface to pressure levels below the surface.
 
     *New in version 1.2.0*
@@ -1738,25 +2404,52 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     ----------
     t_sfc : array-like | xarray.DataArray | FieldList | Field
         Surface temperature (K).
-    h_sfc : array-like | xarray.DataArray | FieldList | Field
-        Surface height above sea level (m).
-    p_sfc : array-like | xarray.DataArray | FieldList | Field
-        Surface pressure (Pa).
-    target_p : array-like
-        Target pressure(s) (Pa). The accepted form depends on the type of the other
-        arguments:
+    h_sfc : array-like | xarray.DataArray | FieldList | Field | float
+        Surface height above sea level (m). For FieldList input it can also be a number or a
+        single Field (used for every field of ``t_sfc``).
+    p_sfc : array-like | xarray.DataArray | FieldList | Field | float
+        Surface pressure (Pa). For FieldList input it can also be a number or a single Field
+        (used for every field of ``t_sfc``).
+    target_p : array-like | xarray.DataArray | FieldList | Field
+        Target pressure(s) (Pa). The accepted form depends on the type of ``t_sfc``:
 
-        - array-like: a scalar or a 1D array of pressure levels. In the 1D case a new
-          leading vertical axis is added to the result.
-        - xarray.DataArray: a scalar or a DataArray with a level dimension, e.g.
+        - array-like: a scalar, a list or a 1D array of pressure levels (in the list/1D case a
+          new vertical axis is added to the result, see ``vertical_dim``), or a
+          multidimensional array broadcastable against the surface fields.
+        - xarray.DataArray: a scalar, a list or a 1D array of pressure levels (in the list/1D
+          case a new leading level dimension, named ``vertical_dim``, is added to the result),
+          or a DataArray broadcast against the other inputs following xarray rules, e.g.
           ``xr.DataArray([85000.0, 100000.0], dims="z")``.
-        - FieldList/Field: a single number.
+        - FieldList/Field: a number, a list or a 1D array of pressure levels (used for every
+          field of ``t_sfc``), or a FieldList or a Field with the values of the target pressures,
+          paired with ``t_sfc`` by metadata. The levels of the result are in the order of the
+          targets.
+
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification, used when ``target_p`` is a list or a 1D array. The
+        accepted form depends on the type of ``t_sfc``:
+
+        - array-like: the position of the new vertical axis in the result (default: 0, the first
+          axis). It is ignored when ``target_p`` is a scalar or a multidimensional array.
+        - xarray.DataArray: the name of the new level dimension (default: "z"). It is not used
+          when ``target_p`` is a scalar or a DataArray.
+        - FieldList/Field: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column,
+        and ``h_sfc``, ``p_sfc`` and ``target_p`` are paired with ``t_sfc`` by them.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
 
     Returns
     -------
-    array-like | xarray.DataArray | FieldList
-        Geopotential (m2/s2) on the target pressure(s). The result has the same type as
-        ``t_sfc``.
+    array-like | xarray.DataArray | FieldList | Field
+        Geopotential (m2/s2) on the target pressure(s). For array-like and xarray.DataArray
+        input the result has the same type as ``t_sfc``. For FieldList and Field input the result
+        has the level type pressure and the level in hPa. It is a Field when ``t_sfc`` is a single
+        Field and ``target_p`` a single number, otherwise a FieldList.
 
 
     The computation implements the FULL-POS scheme [FULL-POS-CY46T1R1]_:
@@ -1789,12 +2482,16 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     - :py:meth:`earthkit.meteo.vertical.xarray.extrapolate_geopotential_to_pressure_levels_below_surface`
       for xarray.DataArray
     - :py:meth:`earthkit.meteo.vertical.fieldlist.extrapolate_geopotential_to_pressure_levels_below_surface`
-      for FieldList
+      for FieldList and Field
 
-    The function returns an object of the same type as the ``t_sfc`` argument.
+    The function returns an object of the same type as the ``t_sfc`` argument, except for a Field
+    ``t_sfc`` and a ``target_p`` that is not a single number, which gives a FieldList.
     """
-    return dispatch(extrapolate_geopotential_to_pressure_levels_below_surface, xarray=True, fieldlist=True, array=True)(
-        t_sfc, h_sfc, p_sfc, target_p
+    _kwargs: dict = {}
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
+
+    return _dispatch_extrapolate(
+        extrapolate_geopotential_to_pressure_levels_below_surface, t_sfc, h_sfc, p_sfc, target_p, **_kwargs
     )
 
 
