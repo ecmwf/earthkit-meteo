@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal, Sequence
+from typing import Literal, Sequence
 
 import numpy as np
 
@@ -9,33 +9,75 @@ try:
 except ImportError as e:
     raise RuntimeError("vertical.xarray.interpolation requires xarray") from e
 
+from .. import array
+from ..array.interpolation import _PRESSURE_UNITS, _THETA_UNITS
+from ._wrap import Arg, apply_vertical, check_vertical_dim, levels_arg, profile_arg, single_level_args, temporary_dim
+
 __all__ = [
     "interpolate_monotonic",
     "interpolate_to_pressure_levels",
     "interpolate_sleve_to_coord_levels",
     "interpolate_sleve_to_theta_levels",
+    "interpolate_hybrid_to_pressure_levels",
+    "interpolate_hybrid_to_height_levels",
+    "interpolate_pressure_to_height_levels",
 ]
+
+
+def _float_dtype(data: xr.DataArray) -> np.dtype:
+    """Data type of the SLEVE results: the one of ``data`` when floating point, else float64."""
+    return data.dtype if np.issubdtype(data.dtype, np.floating) else np.dtype("float64")
+
+
+def _validate(func, *args) -> None:
+    """Run the array function ``func`` on a minimal input to raise its argument errors eagerly.
+
+    The array function checks its arguments (units, ranges, modes) on every block, which with
+    dask would only raise when the result is computed.
+    """
+    func(np.array([0.0, 1.0]), *args)
+
+
+def _paired(**aux):
+    """Check that each auxiliary level has both its data and its coordinate."""
+    for kind in ("min", "max"):
+        given = [aux[f"aux_{kind}_level_{what}"] is not None for what in ("data", "coord")]
+        if given[0] != given[1]:
+            raise ValueError(f'"aux_{kind}_level_data" and "aux_{kind}_level_coord" must be given together.')
 
 
 def interpolate_monotonic(
     data: xr.DataArray,
     coords: xr.DataArray,
-    target_coords: Sequence[float],
+    target_coords: Sequence[float] | xr.DataArray,
     coord_type: str | None = None,
     interpolation: Literal["linear", "log", "nearest"] = "linear",
     vertical_dim: str = "z",
-    **kwargs,
+    aux_min_level_data: xr.DataArray | float | None = None,
+    aux_min_level_coord: xr.DataArray | float | None = None,
+    aux_max_level_data: xr.DataArray | float | None = None,
+    aux_max_level_coord: xr.DataArray | float | None = None,
 ) -> xr.DataArray:
     """Interpolate a field to isolevels of a monotonic target field.
+
+    A thin wrapper around :func:`earthkit.meteo.vertical.array.interpolate_monotonic`, which
+    does the computation (see there for the details). Dask arrays are computed lazily.
 
     Parameters
     ----------
     data : xarray.DataArray
         field to interpolate
     coords : xarray.DataArray
-        target coordinate field data on the same levels as data
-    target_coords : sequence of float
-        target coordinate definition
+        target coordinate field data on the same levels as data. Must have the dimension
+        ``vertical_dim`` and be monotonic along it. Its other dimensions must be dimensions of
+        ``data``, the missing ones are broadcast. Its ``vertical_dim`` coordinate is ignored:
+        the levels are matched with the ones of ``data`` by position.
+    target_coords : sequence of float or xarray.DataArray
+        target coordinate levels: a number, a list or a 1D array, or a DataArray with the
+        dimension ``vertical_dim`` holding the target levels, whose other dimensions must be
+        dimensions of ``data`` (the levels then vary over them). The ``vertical_dim``
+        coordinate of the DataArray (or else its index 0..n-1) labels the output levels. A
+        plain array with more than one dimension is not accepted.
     coord_type : str, optional
         type of level of the output. Currently unused.
         Intended for future use in the output metadata.
@@ -43,82 +85,60 @@ def interpolate_monotonic(
         interpolation algorithm, one of {"linear", "log", "nearest"}
     vertical_dim : str
         name of the vertical dimension
+    aux_min_level_data : xarray.DataArray or float, optional
+        auxiliary data for the levels below the minimum level of ``coords``, see the array
+        function. A number or a DataArray without ``vertical_dim`` whose dimensions are
+        dimensions of ``data``.
+    aux_min_level_coord : xarray.DataArray or float, optional
+        coordinates of ``aux_min_level_data``. Must be given together with it.
+    aux_max_level_data : xarray.DataArray or float, optional
+        auxiliary data for the levels above the maximum level of ``coords``.
+    aux_max_level_coord : xarray.DataArray or float, optional
+        coordinates of ``aux_max_level_data``. Must be given together with it.
 
     Returns
     -------
     field_on_target : xarray.DataArray
-        field on target (i.e., pressure) coordinates
+        field on target (i.e., pressure) coordinates. ``vertical_dim`` stays at its position and
+        has the size of the number of targets. Its coordinate holds the target levels. The name,
+        attributes and the coordinates not depending on ``vertical_dim`` are the ones of
+        ``data``. The values are NaN where the interpolation is not possible; for "nearest" the
+        value of the closest end level is used outside the coordinate range.
 
     """
-    # Initializations
-    if interpolation not in {"linear", "log", "nearest"}:
-        raise ValueError(f"Unknown interpolation: {interpolation}")
-
-    # ... determine direction of target field
-    dtdz = coords.diff(vertical_dim)
-    positive = np.all(dtdz > 0).item()
-
-    if not positive and not np.all(dtdz < 0):
-        raise ValueError("target data is not monotonic in the vertical dimension")
-
-    # Prepare output field field_on_target on target coordinates
-    field_on_target = _init_field_with_vcoord(
-        data.broadcast_like(coords),
-        target_coords,
-        np.nan,
-        vertical_dim=vertical_dim,
+    check_vertical_dim(data, vertical_dim)
+    _validate(array.interpolate_monotonic, np.array([2.0, 1.0]), [1.5], interpolation)
+    _paired(
+        aux_min_level_data=aux_min_level_data,
+        aux_min_level_coord=aux_min_level_coord,
+        aux_max_level_data=aux_max_level_data,
+        aux_max_level_coord=aux_max_level_coord,
     )
 
-    # Interpolate
-    # ... prepare interpolation
-    tkm1 = coords.shift({vertical_dim: 1})
-    fkm1 = data.shift({vertical_dim: 1})
+    out_dim = temporary_dim(data, vertical_dim)
+    target, labels = levels_arg("target_coords", target_coords, data, vertical_dim, out_dim)
+    aux, fixed = single_level_args(
+        data,
+        vertical_dim,
+        aux_min_level_data=aux_min_level_data,
+        aux_min_level_coord=aux_min_level_coord,
+        aux_max_level_data=aux_max_level_data,
+        aux_max_level_coord=aux_max_level_coord,
+    )
 
-    # ... loop through target values
-    for target_idx, t0 in enumerate(target_coords):
-        # ... find the 3d field where pressure is > p0 on level k
-        #     and was <= p0 on level k-1
-        # ... extract the index k of the vertical layer at which p2 adopts its minimum
-        #     (corresponds to search from top of atmosphere to bottom)
-        # ... note that if the condition above is not fulfilled, minind will
-        #     be set to k_top
-        if positive:
-            t2 = coords.where((coords >= t0) & (tkm1 <= t0))
-        else:
-            t2 = coords.where((coords <= t0) & (tkm1 >= t0))
-
-        minind = t2.fillna(np.inf).argmin(dim=vertical_dim)
-
-        # ... extract pressure and field at level k
-        t2 = t2[{vertical_dim: minind}]
-        f2 = data[{vertical_dim: minind}]
-        # ... extract pressure and field at level k-1
-        # ... note that f1 and p1 are both undefined, if minind equals k_top
-        f1 = fkm1[{vertical_dim: minind}]
-        t1 = tkm1[{vertical_dim: minind}]
-
-        # ... compute the interpolation weights
-        if interpolation == "linear":
-            # ... note that p1 is undefined, if minind equals k_top, so ratio will
-            # be undefined
-            ratio = (t0 - t1) / (t2 - t1)
-
-        if interpolation == "log":
-            # ... note that p1 is undefined, if minind equals k_top, so ratio will
-            #  be undefined
-            ratio = (np.log(t0) - np.log(t1)) / (np.log(t2) - np.log(t1))
-
-        if interpolation == "nearest":
-            # ... note that by construction, p2 is always defined;
-            #     this operation sets ratio to 0 if p1 (and by construction also f1)
-            #     is undefined; therefore, the interpolation formula below works
-            #     correctly also in this case
-            ratio = xr.where(np.abs(t0 - t1) >= np.abs(t0 - t2), 1.0, 0.0)
-
-        # ... interpolate and update field_on_target
-        field_on_target[{vertical_dim: target_idx}] = (1.0 - ratio) * f1 + ratio * f2
-
-    return field_on_target
+    return apply_vertical(
+        array.interpolate_monotonic,
+        [
+            Arg("data", data, vertical_dim),
+            profile_arg("coords", coords, data, vertical_dim),
+            target,
+            *aux,
+        ],
+        vertical_dim=vertical_dim,
+        out_dim=out_dim,
+        out_labels=labels,
+        fixed={"interpolation": interpolation, **fixed},
+    )
 
 
 def interpolate_to_pressure_levels(
@@ -128,55 +148,90 @@ def interpolate_to_pressure_levels(
     target_p_units: Literal["Pa", "hPa"] = "Pa",
     interpolation: Literal["linear", "log", "nearest"] = "linear",
     vertical_dim: str = "z",
+    aux_min_level_data: xr.DataArray | float | None = None,
+    aux_min_level_coord: xr.DataArray | float | None = None,
+    aux_max_level_data: xr.DataArray | float | None = None,
+    aux_max_level_coord: xr.DataArray | float | None = None,
 ) -> xr.DataArray:
     """Interpolate a field to pressure coordinates.
 
     Example for vertical interpolation to isosurfaces of a pressure field,
     which is strictly monotonically decreasing with height.
 
+    A thin wrapper around :func:`earthkit.meteo.vertical.array.interpolate_to_pressure_levels`,
+    which does the computation (see there for the details). Dask arrays are computed lazily.
+
     Parameters
     ----------
     data : xarray.DataArray
         field to interpolate
     p : xarray.DataArray
-        pressure field in Pa
+        pressure field in Pa. See ``coords`` of :func:`interpolate_monotonic`.
     target_p : list of float
-        pressure target coordinate values
+        pressure target coordinate values in the range [1, 120000] Pa. They are sorted in
+        ascending order.
     target_p_units : str
         pressure target coordinate units
     interpolation : str
         interpolation algorithm, one of {"linear", "log", "nearest"}
     vertical_dim : str
         name of the vertical dimension
+    aux_min_level_data : xarray.DataArray or float, optional
+        see :func:`interpolate_monotonic`
+    aux_min_level_coord : xarray.DataArray or float, optional
+        pressure (Pa) of ``aux_min_level_data``
+    aux_max_level_data : xarray.DataArray or float, optional
+        see :func:`interpolate_monotonic`
+    aux_max_level_coord : xarray.DataArray or float, optional
+        pressure (Pa) of ``aux_max_level_data``
 
     Returns
     -------
     field_on_target : xarray.DataArray
-        field on target (i.e., pressure) coordinates
+        field on target (i.e., pressure) coordinates, labelled in Pa. See
+        :func:`interpolate_monotonic`.
 
     """
-    # TODO: check that p is the pressure field, given in Pa (can only be done
-    #       if attributes are consequently set)
-    #       print warn message if result contains missing values
+    check_vertical_dim(data, vertical_dim)
+    values = np.atleast_1d(np.asarray(target_p))
+    if values.ndim != 1:
+        raise ValueError(f'"target_p" must be a number or a 1D sequence. Found an array of shape {values.shape}.')
+    # raises the errors of the array function for the units, the range and the interpolation
+    _validate(array.interpolate_to_pressure_levels, np.array([2.0, 1.0]), values, target_p_units, interpolation)
+    _paired(
+        aux_min_level_data=aux_min_level_data,
+        aux_min_level_coord=aux_min_level_coord,
+        aux_max_level_data=aux_max_level_data,
+        aux_max_level_coord=aux_max_level_coord,
+    )
 
-    # Initializations
-    # ... supported target units and corresponding conversion factors to Pa
-    target_p_unit_conversions = dict(Pa=1.0, hPa=100.0)
-    if target_p_units not in target_p_unit_conversions.keys():
-        raise ValueError(f"unsupported value of target_p_units: {target_p_units}")
-    # ... supported range of pressure target values (in Pa)
-    target_p_min = 1.0
-    target_p_max = 120000.0
+    values = np.sort(values)
+    labels = values * _PRESSURE_UNITS[target_p_units]
 
-    # Define vertical target coordinates (target)
-    target_factor = target_p_unit_conversions[target_p_units]
-    target_values = np.array(sorted(target_p)) * target_factor
-    if np.any((target_values < target_p_min) | (target_values > target_p_max)):
-        raise ValueError(
-            f"target coordinate value out of range (must be in interval [{target_p_min}, {target_p_max}]Pa)"
-        )
+    out_dim = temporary_dim(data, vertical_dim)
+    target, _ = levels_arg("target_p", values, data, vertical_dim, out_dim)
+    aux, fixed = single_level_args(
+        data,
+        vertical_dim,
+        aux_min_level_data=aux_min_level_data,
+        aux_min_level_coord=aux_min_level_coord,
+        aux_max_level_data=aux_max_level_data,
+        aux_max_level_coord=aux_max_level_coord,
+    )
 
-    return interpolate_monotonic(data, p, target_values.tolist(), "isobaricInPa", interpolation, vertical_dim)
+    return apply_vertical(
+        array.interpolate_to_pressure_levels,
+        [
+            Arg("data", data, vertical_dim),
+            profile_arg("p", p, data, vertical_dim),
+            target,
+            *aux,
+        ],
+        vertical_dim=vertical_dim,
+        out_dim=out_dim,
+        out_labels=labels,
+        fixed={"target_p_units": target_p_units, "interpolation": interpolation, **fixed},
+    )
 
 
 def interpolate_sleve_to_coord_levels(
@@ -190,16 +245,22 @@ def interpolate_sleve_to_coord_levels(
 ) -> xr.DataArray:
     """Interpolate a field from sleve levels to coordinates w.r.t. an arbitrary field.
 
+    A thin wrapper around :func:`earthkit.meteo.vertical.array.interpolate_sleve_to_coord_levels`,
+    which does the computation (see there for the details). Dask arrays are computed lazily.
+
     Parameters
     ----------
     data : xarray.DataArray
         field to interpolate (e.g. on model levels)
     h : xarray.DataArray
-        height on same levels as data field
+        height on same levels as data field. Its dimensions must be dimensions of ``data``, the
+        missing ones are broadcast. The ``vertical_dim`` coordinate is ignored: the levels
+        are matched with the ones of ``data`` by position.
     coord : xarray.DataArray
-        target field on same levels as data field
+        target field on same levels as data field. See ``h``.
     target_coords : sequence of float
-        target coordinate values
+        target coordinate values: a number, a list or a 1D array (or a 1D DataArray with the
+        dimension ``vertical_dim``, whose coordinate labels the output levels).
     coord_type : str, optional
         type of level of the output. Currently unused.
         Intended for future use in the output metadata.
@@ -212,65 +273,32 @@ def interpolate_sleve_to_coord_levels(
     Returns
     -------
     xarray.DataArray
-        field on target coordinates
+        field on target coordinates. ``vertical_dim`` stays at its position and has the size of
+        the number of targets. Its coordinate holds the target values. The name, attributes and
+        the coordinates not depending on ``vertical_dim`` are the ones of ``data``.
 
     """
-    folding_modes = ("low_fold", "high_fold", "undef_fold")
-    if folding_mode not in folding_modes:
-        raise ValueError(f"Unsupported mode: {folding_mode}")
+    check_vertical_dim(data, vertical_dim)
+    # raises the errors of the array function for the folding mode
+    _validate(array.interpolate_sleve_to_coord_levels, np.array([0.0, 1.0]), np.array([0.0, 1.0]), [0.5], folding_mode)
 
-    # ... tc values outside range of meaningful values of height,
-    # used in tc interval search (in m amsl)
-    h_min = -1000.0
-    h_max = 100000.0
+    out_dim = temporary_dim(data, vertical_dim)
+    target, labels = levels_arg("target_coords", target_coords, data, vertical_dim, out_dim, nd=False)
 
-    # Prepare output field on target coordinates
-    field_on_target = _init_field_with_vcoord(
-        data.broadcast_like(coord), target_coords, np.nan, vertical_dim=vertical_dim
+    return apply_vertical(
+        array.interpolate_sleve_to_coord_levels,
+        [
+            Arg("data", data, vertical_dim),
+            profile_arg("h", h, data, vertical_dim),
+            profile_arg("coord", coord, data, vertical_dim),
+            target,
+        ],
+        vertical_dim=vertical_dim,
+        out_dim=out_dim,
+        out_labels=labels,
+        dtype=_float_dtype(data),
+        fixed={"folding_mode": folding_mode},
     )
-
-    # Interpolate
-    # ... prepare interpolation
-    tkm1 = coord.shift({vertical_dim: 1})
-    fkm1 = data.shift({vertical_dim: 1})
-
-    # ... loop through tc values
-    for t_idx, t0 in enumerate(target_coords):
-        folding_coord_exception = xr.full_like(h[{vertical_dim: 0}], False)
-        # ... find the height field where target is >= t0 on level k and was <= t0
-        #     on level k-1 or where theta is <= th0 on level k
-        #     and was >= th0 on level k-1
-        ht = h.where(((coord >= t0) & (tkm1 <= t0)) | ((coord <= t0) & (tkm1 >= t0)))
-        if folding_mode == "undef_fold":
-            # ... find condition where more than one interval is found, which
-            # contains the target coordinate value
-            tmp = xr.where(ht.notnull(), 1, 0).sum(dim=[vertical_dim])
-            folding_coord_exception = tmp.where(tmp > 1).notnull()
-        if folding_mode in ("low_fold", "undef_fold"):
-            # ... extract the index k of the smallest height at which
-            # the condition is fulfilled
-            tcind = ht.fillna(h_max).argmin(dim=vertical_dim)
-        if folding_mode == "high_fold":
-            # ... extract the index k of the largest height at which the condition
-            # is fulfilled
-            tcind = ht.fillna(h_min).argmax(dim=vertical_dim)
-
-        # ... extract theta and field at level k
-        t2 = coord[{vertical_dim: tcind}]
-        f2 = data[{vertical_dim: tcind}]
-        # ... extract theta and field at level k-1
-        f1 = fkm1[{vertical_dim: tcind}]
-        t1 = tkm1[{vertical_dim: tcind}]
-
-        # ... compute the interpolation weights
-        ratio = xr.where(np.abs(t2 - t1) > 0, (t0 - t1) / (t2 - t1), 0.0)
-
-        # ... interpolate and update field on target
-        field_on_target[{vertical_dim: t_idx}] = xr.where(
-            folding_coord_exception, np.nan, (1.0 - ratio) * f1 + ratio * f2
-        )
-
-    return field_on_target
 
 
 def interpolate_sleve_to_theta_levels(
@@ -284,16 +312,19 @@ def interpolate_sleve_to_theta_levels(
 ) -> xr.DataArray:
     """Interpolate a field from sleve levels to potential temperature coordinates.
 
+    A thin wrapper around :func:`earthkit.meteo.vertical.array.interpolate_sleve_to_theta_levels`,
+    which does the computation (see there for the details). Dask arrays are computed lazily.
+
     Parameters
     ----------
     data : xarray.DataArray
         field to interpolate
     h : xarray.DataArray
-        height
+        height. See :func:`interpolate_sleve_to_coord_levels`.
     theta : xarray.DataArray
         potential temperature theta in K
     target_theta : list of float
-        target coordinate values
+        target coordinate values in the range [1, 1000] K
     target_t_units : str
         target coordinate units, one of {"K", "cK"}
     folding_mode : str
@@ -305,95 +336,421 @@ def interpolate_sleve_to_theta_levels(
     Returns
     -------
     xarray.DataArray
-        field on target (i.e., theta) coordinates
+        field on target (i.e., theta) coordinates, labelled in K. See
+        :func:`interpolate_sleve_to_coord_levels`.
 
     """
-    # TODO: check that th_field is the theta field, given in K
-    #       (can only be done if attributes are consequently set)
-    #       print warn message if result contains missing values
+    check_vertical_dim(data, vertical_dim)
+    values = np.atleast_1d(np.asarray(target_theta))
+    if values.ndim != 1:
+        raise ValueError(f'"target_theta" must be a number or a 1D sequence. Found an array of shape {values.shape}.')
+    # raises the errors of the array function for the units, the range and the folding mode
+    _validate(
+        array.interpolate_sleve_to_theta_levels,
+        np.array([0.0, 1.0]),
+        np.array([1.0, 2.0]),
+        values,
+        target_t_units,
+        folding_mode,
+    )
 
-    # Parameters
-    # ... supported folding modes
-    folding_modes = ("low_fold", "high_fold", "undef_fold")
-    if folding_mode not in folding_modes:
-        raise ValueError(f"unsupported mode: {folding_mode}")
+    labels = values * _THETA_UNITS[target_t_units]
 
-    # ... supported tc units and corresponding conversion factor to K
-    # (i.e. to the same unit as theta); according to GRIB2
-    #     isentropic surfaces are coded in K; fieldextra codes
-    #     them in cK for NetCDF (to be checked)
-    th_tc_unit_conversions = dict(K=1.0, cK=0.01)
-    if target_t_units not in th_tc_unit_conversions.keys():
-        raise ValueError(f"unsupported value of th_tc_units: {target_t_units}")
-    # ... supported range of tc values (in K)
-    th_tc_min = 1.0
-    th_tc_max = 1000.0
+    out_dim = temporary_dim(data, vertical_dim)
+    target, _ = levels_arg("target_theta", values, data, vertical_dim, out_dim)
 
-    # Define vertical target coordinates
-    # Sorting cannot be exploited for optimisations, since theta is
-    # not monotonous wrt to height tc values are stored in K
-    tc_values = np.array(target_theta) * th_tc_unit_conversions[target_t_units]
-    if np.any((tc_values < th_tc_min) | (tc_values > th_tc_max)):
-        raise ValueError(f"target coordinate value out of range (must be in interval [{th_tc_min}, {th_tc_max}]K)")
-
-    return interpolate_sleve_to_coord_levels(data, h, theta, tc_values.tolist(), "theta", folding_mode, vertical_dim)
+    return apply_vertical(
+        array.interpolate_sleve_to_theta_levels,
+        [
+            Arg("data", data, vertical_dim),
+            profile_arg("h", h, data, vertical_dim),
+            profile_arg("theta", theta, data, vertical_dim),
+            target,
+        ],
+        vertical_dim=vertical_dim,
+        out_dim=out_dim,
+        out_labels=labels,
+        dtype=_float_dtype(data),
+        fixed={"target_t_units": target_t_units, "folding_mode": folding_mode},
+    )
 
 
-def _init_field_with_vcoord(
-    parent: xr.DataArray,
-    vcoord: Sequence[float],
-    fill_value: Any,
-    dtype: np.dtype | None = None,
+def _hybrid_coefficients(data: xr.DataArray, vertical_dim: str, A, B) -> tuple[np.ndarray, np.ndarray]:
+    """Return the hybrid coefficients ``A`` and ``B`` as 1D arrays after checking them against ``data``."""
+    if A is None or B is None:
+        raise ValueError('"A" and "B" must be provided: they are not read from the data.')
+    A = np.asarray(A)
+    B = np.asarray(B)
+    if A.ndim != 1 or B.ndim != 1:
+        raise ValueError(f'"A" and "B" must be 1D. Found shapes {A.shape} and {B.shape}.')
+    if A.shape != B.shape:
+        raise ValueError(f'"A" and "B" must have the same length. Found len(A)={len(A)}, len(B)={len(B)}.')
+    nlev = len(A) - 1
+    if data.sizes[vertical_dim] > nlev:
+        raise ValueError(
+            f'"data" has {data.sizes[vertical_dim]} levels along "{vertical_dim}", but "A" and "B" define only '
+            f"{nlev} hybrid full-levels."
+        )
+    return A, B
+
+
+def _paired_aux(**aux) -> None:
+    """Check that each auxiliary level (``aux_<level>_data`` and ``aux_<level>_<coord>``) is given completely."""
+    for level in ("bottom", "top"):
+        names = [n for n in aux if n.startswith(f"aux_{level}_")]
+        given = [aux[n] is not None for n in names]
+        if any(given) and not all(given):
+            raise ValueError(f"{' and '.join(repr(n) for n in names)} must be given together.")
+
+
+def _check_height(h_type: str, h_reference: str) -> None:
+    if h_type not in ("geometric", "geopotential"):
+        raise ValueError(f"Unknown {h_type=}. Use 'geometric' or 'geopotential'.")
+    if h_reference not in ("ground", "sea"):
+        raise ValueError(f"Unknown {h_reference=}. Use 'sea' or 'ground'.")
+
+
+def interpolate_hybrid_to_pressure_levels(
+    data: xr.DataArray,
+    target_p: Sequence[float] | xr.DataArray,
+    sp: xr.DataArray | float,
+    A: Sequence[float] | np.ndarray | xr.DataArray,
+    B: Sequence[float] | np.ndarray | xr.DataArray,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: xr.DataArray | float | None = None,
+    aux_bottom_p: xr.DataArray | float | None = None,
+    aux_top_data: xr.DataArray | float | None = None,
+    aux_top_p: xr.DataArray | float | None = None,
     vertical_dim: str = "z",
 ) -> xr.DataArray:
-    """Initialize an xarray.DataArray with new vertical coordinates.
+    """Interpolate data from hybrid full-levels (IFS model levels) to pressure levels.
 
-    Properties except for those related to the vertical coordinates,
-    and optionally dtype, are inherited from the parent xarray.DataArray.
+    A thin wrapper around :func:`earthkit.meteo.vertical.array.interpolate_hybrid_to_pressure_levels`,
+    which does the computation (see there for the details). Dask arrays are computed lazily.
 
     Parameters
     ----------
-    parent : xarray.DataArray
-        parent field
-    vcoord: sequence of float
-        target vertical coordinates for the output field
-    fill_value : Any
-        value the data array of the new field is initialized with
-    dtype : np.dtype, optional
-        fill value data type; defaults to None (in this case
-        the data type is inherited from the parent field)
+    data : xarray.DataArray
+        Data to be interpolated. Must have the dimension ``vertical_dim`` with the hybrid
+        full-levels in ascending order with respect to the model level number. A contiguous
+        subset of levels including the bottom-most one is allowed.
+    target_p : sequence of float or xarray.DataArray
+        Target pressure levels (Pa): a number, a list or a 1D array, or a DataArray with the
+        dimension ``vertical_dim`` holding the target levels, whose other dimensions must be
+        dimensions of ``data`` (the levels then vary over them). The ``vertical_dim``
+        coordinate of the DataArray (or else its index 0..n-1) labels the output levels. A plain
+        array with more than one dimension is not accepted.
+    sp : xarray.DataArray or float
+        Surface pressure (Pa). A number or a DataArray without ``vertical_dim`` whose dimensions
+        are dimensions of ``data``.
+    A : list, numpy.ndarray or xarray.DataArray
+        A-coefficients defining the hybrid levels (1D). Must contain all the half-levels in
+        ascending order with respect to the model level number. Required, since they are
+        not read from the data.
+    B : list, numpy.ndarray or xarray.DataArray
+        B-coefficients defining the hybrid levels (1D). Must have the same size as ``A``.
+    alpha_top : {"ifs", "arpege"}, default="ifs"
+        Option to initialise the alpha parameters on the top of the model atmosphere. See
+        :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`.
+    interpolation : {"linear", "log", "nearest"}, default="linear"
+        Interpolation mode.
+    aux_bottom_data : xarray.DataArray or float, optional
+        Auxiliary data for interpolation to targets below the bottom hybrid full-level and above
+        ``aux_bottom_p``. A number or a DataArray without ``vertical_dim`` whose dimensions are
+        dimensions of ``data``. Must be given together with ``aux_bottom_p``.
+    aux_bottom_p : xarray.DataArray or float, optional
+        Pressures (Pa) of ``aux_bottom_data``.
+    aux_top_data : xarray.DataArray or float, optional
+        Auxiliary data for interpolation to targets above the top hybrid full-level and below
+        ``aux_top_p``. Must be given together with ``aux_top_p``.
+    aux_top_p : xarray.DataArray or float, optional
+        Pressures (Pa) of ``aux_top_data``.
     vertical_dim : str
-        name of the vertical dimension
+        Name of the vertical dimension.
 
     Returns
     -------
     xarray.DataArray
-        new field located at the parent field horizontal coordinates, the target
-        coordinates in the vertical and filled with the given value
+        Data on the target pressure levels. ``vertical_dim`` stays at its position and has the
+        size of the number of targets. Its coordinate holds the target levels (Pa). The name,
+        attributes and the coordinates not depending on ``vertical_dim`` are the ones of ``data``.
+        The values are NaN where the interpolation is not possible.
+
+    Raises
+    ------
+    ValueError
+        If ``A`` or ``B`` is missing, they are not 1D or of different length, or ``data`` has
+        more levels than they define.
 
     """
-    # TODO: test that vertical dim of parent is named "generalVerticalLayer"
-    # or take vertical dim to replace as argument
-    #       be aware that vcoord contains also xr.DataArray GRIB attributes;
-    #  one should separate these from coordinate properties
-    #       in the interface
-    # attrs
-    attrs = parent.attrs
-    # dims
-    sizes = dict(parent.sizes.items()) | {vertical_dim: len(vcoord)}
-    # coords
-    # ... inherit all except for the vertical coordinates
-    coords = {c: v for c, v in parent.coords.items() if vertical_dim not in v.dims}
-    # ... initialize the vertical target coordinates
-    coords[vertical_dim] = xr.IndexVariable(vertical_dim, vcoord)
-    # dtype
-    if dtype is None:
-        dtype = parent.data.dtype
+    check_vertical_dim(data, vertical_dim)
+    A, B = _hybrid_coefficients(data, vertical_dim, A, B)
+    _validate(array.interpolate_monotonic, np.array([2.0, 1.0]), [1.5], interpolation)
+    _paired_aux(
+        aux_bottom_data=aux_bottom_data, aux_bottom_p=aux_bottom_p, aux_top_data=aux_top_data, aux_top_p=aux_top_p
+    )
 
-    return xr.DataArray(
-        name=parent.name,
-        data=np.full(tuple(sizes.values()), fill_value, dtype),
-        dims=tuple(sizes.keys()),
-        coords=coords,
-        attrs=attrs,
+    out_dim = temporary_dim(data, vertical_dim)
+    target, labels = levels_arg("target_p", target_p, data, vertical_dim, out_dim)
+    singles, fixed = single_level_args(
+        data,
+        vertical_dim,
+        sp=sp,
+        aux_bottom_data=aux_bottom_data,
+        aux_bottom_p=aux_bottom_p,
+        aux_top_data=aux_top_data,
+        aux_top_p=aux_top_p,
+    )
+
+    return apply_vertical(
+        array.interpolate_hybrid_to_pressure_levels,
+        [Arg("data", data, vertical_dim), target, *singles],
+        vertical_dim=vertical_dim,
+        out_dim=out_dim,
+        out_labels=labels,
+        dtype=_float_dtype(data),
+        fixed={"A": A, "B": B, "alpha_top": alpha_top, "interpolation": interpolation, **fixed},
+    )
+
+
+def interpolate_hybrid_to_height_levels(
+    data: xr.DataArray,
+    target_h: Sequence[float] | xr.DataArray,
+    t: xr.DataArray,
+    q: xr.DataArray,
+    zs: xr.DataArray | float | None,
+    sp: xr.DataArray | float,
+    A: Sequence[float] | np.ndarray | xr.DataArray,
+    B: Sequence[float] | np.ndarray | xr.DataArray,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: xr.DataArray | float | None = None,
+    aux_bottom_h: xr.DataArray | float | None = None,
+    aux_top_data: xr.DataArray | float | None = None,
+    aux_top_h: xr.DataArray | float | None = None,
+    vertical_dim: str = "z",
+) -> xr.DataArray:
+    """Interpolate data from hybrid full-levels (IFS model levels) to height levels.
+
+    A thin wrapper around :func:`earthkit.meteo.vertical.array.interpolate_hybrid_to_height_levels`,
+    which does the computation (see there for the details). Dask arrays are computed lazily.
+
+    Parameters
+    ----------
+    data : xarray.DataArray
+        Data to be interpolated. See :func:`interpolate_hybrid_to_pressure_levels`.
+    target_h : sequence of float or xarray.DataArray
+        Target height levels (m): a number, a list or a 1D array, or a DataArray with the
+        dimension ``vertical_dim`` holding the target levels. See ``target_p`` of
+        :func:`interpolate_hybrid_to_pressure_levels`. The type of the height and the
+        reference level are defined by ``h_type`` and ``h_reference``.
+    t : xarray.DataArray
+        Temperature on hybrid full-levels (K). Must have the dimension ``vertical_dim`` with the
+        same level range and order as ``data``. Its other dimensions must be dimensions of
+        ``data``, the missing ones are broadcast. The ``vertical_dim`` coordinate is ignored:
+        the levels are matched with the ones of ``data`` by position.
+    q : xarray.DataArray
+        Specific humidity on hybrid full-levels (kg/kg). See ``t``.
+    zs : xarray.DataArray or float or None
+        Surface geopotential (m2/s2): a number or a DataArray without ``vertical_dim`` whose
+        dimensions are dimensions of ``data``. Not used (and can be None) when ``h_type`` is
+        "geopotential" and ``h_reference`` is "ground".
+    sp : xarray.DataArray or float
+        Surface pressure (Pa). See ``zs``.
+    A : list, numpy.ndarray or xarray.DataArray
+        A-coefficients defining the hybrid levels (1D), required. See
+        :func:`interpolate_hybrid_to_pressure_levels`.
+    B : list, numpy.ndarray or xarray.DataArray
+        B-coefficients defining the hybrid levels (1D), required.
+    alpha_top : {"ifs", "arpege"}, default="ifs"
+        Option to initialise the alpha parameters on the top of the model atmosphere. See
+        :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`.
+    h_type : {"geometric", "geopotential"}, default="geometric"
+        Type of height.
+    h_reference : {"ground", "sea"}, default="ground"
+        Reference level of the height: the ground/surface level or the sea level.
+    interpolation : {"linear", "log", "nearest"}, default="linear"
+        Interpolation mode.
+    aux_bottom_data : xarray.DataArray or float, optional
+        Auxiliary data for interpolation to heights between the bottom hybrid full-level and
+        ``aux_bottom_h``. A number or a DataArray without ``vertical_dim`` whose dimensions are
+        dimensions of ``data``. Must be given together with ``aux_bottom_h``.
+    aux_bottom_h : xarray.DataArray or float, optional
+        Heights (m) of ``aux_bottom_data``, in the type and reference defined by ``h_type`` and
+        ``h_reference``.
+    aux_top_data : xarray.DataArray or float, optional
+        Auxiliary data for interpolation to heights above the top hybrid full-level and below
+        ``aux_top_h``. Must be given together with ``aux_top_h``.
+    aux_top_h : xarray.DataArray or float, optional
+        Heights (m) of ``aux_top_data``.
+    vertical_dim : str
+        Name of the vertical dimension.
+
+    Returns
+    -------
+    xarray.DataArray
+        Data on the target height levels, labelled in m. See
+        :func:`interpolate_hybrid_to_pressure_levels`.
+
+    Raises
+    ------
+    ValueError
+        If ``A`` or ``B`` is missing, they are not 1D or of different length, or ``data`` has
+        more levels than they define; if ``zs`` is None while it is needed.
+
+    """
+    check_vertical_dim(data, vertical_dim)
+    A, B = _hybrid_coefficients(data, vertical_dim, A, B)
+    _check_height(h_type, h_reference)
+    if zs is None and not (h_type == "geopotential" and h_reference == "ground"):
+        raise ValueError('"zs" must be provided unless "h_type" is "geopotential" and "h_reference" is "ground".')
+    _validate(array.interpolate_monotonic, np.array([2.0, 1.0]), [1.5], interpolation)
+    _paired_aux(
+        aux_bottom_data=aux_bottom_data, aux_bottom_h=aux_bottom_h, aux_top_data=aux_top_data, aux_top_h=aux_top_h
+    )
+
+    out_dim = temporary_dim(data, vertical_dim)
+    target, labels = levels_arg("target_h", target_h, data, vertical_dim, out_dim)
+    singles, fixed = single_level_args(
+        data,
+        vertical_dim,
+        zs=zs,
+        sp=sp,
+        aux_bottom_data=aux_bottom_data,
+        aux_bottom_h=aux_bottom_h,
+        aux_top_data=aux_top_data,
+        aux_top_h=aux_top_h,
+    )
+    fixed.setdefault("zs", None)
+
+    return apply_vertical(
+        array.interpolate_hybrid_to_height_levels,
+        [
+            Arg("data", data, vertical_dim),
+            target,
+            profile_arg("t", t, data, vertical_dim),
+            profile_arg("q", q, data, vertical_dim),
+            *singles,
+        ],
+        vertical_dim=vertical_dim,
+        out_dim=out_dim,
+        out_labels=labels,
+        dtype=_float_dtype(data),
+        fixed={
+            "A": A,
+            "B": B,
+            "alpha_top": alpha_top,
+            "h_type": h_type,
+            "h_reference": h_reference,
+            "interpolation": interpolation,
+            **fixed,
+        },
+    )
+
+
+def interpolate_pressure_to_height_levels(
+    data: xr.DataArray,
+    target_h: Sequence[float] | xr.DataArray,
+    z: xr.DataArray,
+    zs: xr.DataArray | float | None = None,
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: xr.DataArray | float | None = None,
+    aux_bottom_h: xr.DataArray | float | None = None,
+    aux_top_data: xr.DataArray | float | None = None,
+    aux_top_h: xr.DataArray | float | None = None,
+    vertical_dim: str = "z",
+) -> xr.DataArray:
+    """Interpolate data from pressure levels to height levels.
+
+    A thin wrapper around :func:`earthkit.meteo.vertical.array.interpolate_pressure_to_height_levels`,
+    which does the computation (see there for the details). Dask arrays are computed lazily.
+
+    Parameters
+    ----------
+    data : xarray.DataArray
+        Data to be interpolated. Must have the dimension ``vertical_dim`` with the pressure
+        levels ordered monotonically (ascending or descending) with respect to pressure.
+    target_h : sequence of float or xarray.DataArray
+        Target height levels (m): a number, a list or a 1D array, or a DataArray with the
+        dimension ``vertical_dim`` holding the target levels, whose other dimensions must be
+        dimensions of ``data`` (the levels then vary over them). The ``vertical_dim``
+        coordinate of the DataArray (or else its index 0..n-1) labels the output levels. A plain
+        array with more than one dimension is not accepted. The type of the height and the
+        reference level are defined by ``h_type`` and ``h_reference``.
+    z : xarray.DataArray
+        Geopotential (m2/s2) on the same pressure levels as ``data``. Its other dimensions must
+        be dimensions of ``data``, the missing ones are broadcast. The ``vertical_dim``
+        coordinate is ignored: the levels are matched with the ones of ``data`` by position.
+    zs : xarray.DataArray or float, optional
+        Surface geopotential (m2/s2): a number or a DataArray without ``vertical_dim`` whose
+        dimensions are dimensions of ``data``. Required when ``h_reference`` is "ground".
+    h_type : {"geometric", "geopotential"}, default="geometric"
+        Type of height.
+    h_reference : {"ground", "sea"}, default="ground"
+        Reference level of the height: the ground/surface level or the sea level.
+    interpolation : {"linear", "log", "nearest"}, default="linear"
+        Interpolation mode.
+    aux_bottom_data : xarray.DataArray or float, optional
+        Auxiliary data for interpolation to heights between the bottom pressure level and
+        ``aux_bottom_h``. A number or a DataArray without ``vertical_dim`` whose dimensions are
+        dimensions of ``data``. Must be given together with ``aux_bottom_h``.
+    aux_bottom_h : xarray.DataArray or float, optional
+        Heights (m) of ``aux_bottom_data``, in the type and reference defined by ``h_type`` and
+        ``h_reference``.
+    aux_top_data : xarray.DataArray or float, optional
+        Auxiliary data for interpolation to heights between the top pressure level and
+        ``aux_top_h``. Must be given together with ``aux_top_h``.
+    aux_top_h : xarray.DataArray or float, optional
+        Heights (m) of ``aux_top_data``.
+    vertical_dim : str
+        Name of the vertical dimension.
+
+    Returns
+    -------
+    xarray.DataArray
+        Data on the target height levels, labelled in m. ``vertical_dim`` stays at its position
+        and has the size of the number of targets. The name, attributes and the coordinates not
+        depending on ``vertical_dim`` are the ones of ``data``. The values are NaN where the
+        interpolation is not possible.
+
+    Raises
+    ------
+    ValueError
+        If ``zs`` is None while ``h_reference`` is "ground".
+
+    """
+    check_vertical_dim(data, vertical_dim)
+    _check_height(h_type, h_reference)
+    if zs is None and h_reference == "ground":
+        raise ValueError('"zs" must be provided when "h_reference" is "ground".')
+    _validate(array.interpolate_monotonic, np.array([2.0, 1.0]), [1.5], interpolation)
+    _paired_aux(
+        aux_bottom_data=aux_bottom_data, aux_bottom_h=aux_bottom_h, aux_top_data=aux_top_data, aux_top_h=aux_top_h
+    )
+
+    out_dim = temporary_dim(data, vertical_dim)
+    target, labels = levels_arg("target_h", target_h, data, vertical_dim, out_dim)
+    singles, fixed = single_level_args(
+        data,
+        vertical_dim,
+        zs=zs,
+        aux_bottom_data=aux_bottom_data,
+        aux_bottom_h=aux_bottom_h,
+        aux_top_data=aux_top_data,
+        aux_top_h=aux_top_h,
+    )
+
+    return apply_vertical(
+        array.interpolate_pressure_to_height_levels,
+        [Arg("data", data, vertical_dim), target, profile_arg("z", z, data, vertical_dim), *singles],
+        vertical_dim=vertical_dim,
+        out_dim=out_dim,
+        out_labels=labels,
+        dtype=_float_dtype(data),
+        fixed={"h_type": h_type, "h_reference": h_reference, "interpolation": interpolation, **fixed},
     )
