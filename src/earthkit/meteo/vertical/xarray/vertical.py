@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import xarray as xr
 
 from earthkit.meteo import constants
@@ -41,10 +42,11 @@ def geopotential_height_from_geopotential(z: xr.DataArray) -> xr.DataArray:
     where :math:`g` is the gravitational acceleration on the surface of
     the Earth (see :py:attr:`earthkit.meteo.constants.g`)
     """
-    return xarray_ufunc(array.geopotential_height_from_geopotential, z).assign_attrs({
-        "standard_name": "geopotential_height",
-        "units": "m",
-    })
+    return xarray_ufunc(
+        array.geopotential_height_from_geopotential,
+        z,
+        xarray_ufunc_kwargs={"parameters": "geopotential_height"},
+    )
 
 
 def geopotential_from_geopotential_height(gh: xr.DataArray) -> xr.DataArray:
@@ -70,10 +72,11 @@ def geopotential_from_geopotential_height(gh: xr.DataArray) -> xr.DataArray:
     where :math:`g` is the gravitational acceleration on the surface of
     the Earth (see :py:attr:`earthkit.meteo.constants.g`)
     """
-    return xarray_ufunc(array.geopotential_from_geopotential_height, gh).assign_attrs({
-        "standard_name": "geopotential",
-        "units": "m2 s-2",
-    })
+    return xarray_ufunc(
+        array.geopotential_from_geopotential_height,
+        gh,
+        xarray_ufunc_kwargs={"parameters": "geopotential"},
+    )
 
 
 def geopotential_height_from_geometric_height(h: xr.DataArray, R_earth: float = constants.R_earth) -> xr.DataArray:
@@ -100,10 +103,12 @@ def geopotential_height_from_geometric_height(h: xr.DataArray, R_earth: float = 
 
     where :math:`R_{earth}` is the average radius of the Earth (see :py:attr:`earthkit.meteo.constants.R_earth`)
     """
-    return xarray_ufunc(array.geopotential_height_from_geometric_height, h, R_earth).assign_attrs({
-        "standard_name": "geopotential_height",
-        "units": "m",
-    })
+    return xarray_ufunc(
+        array.geopotential_height_from_geometric_height,
+        h,
+        R_earth,
+        xarray_ufunc_kwargs={"parameters": "geopotential_height"},
+    )
 
 
 def geopotential_from_geometric_height(h: xr.DataArray, R_earth: float = constants.R_earth) -> xr.DataArray:
@@ -134,10 +139,12 @@ def geopotential_from_geometric_height(h: xr.DataArray, R_earth: float = constan
         * :math:`g` is the gravitational acceleration on the surface of
           the Earth (see :py:attr:`earthkit.meteo.constants.g`)
     """
-    return xarray_ufunc(array.geopotential_from_geometric_height, h, R_earth).assign_attrs({
-        "standard_name": "geopotential",
-        "units": "m2 s-2",
-    })
+    return xarray_ufunc(
+        array.geopotential_from_geometric_height,
+        h,
+        R_earth,
+        xarray_ufunc_kwargs={"parameters": "geopotential"},
+    )
 
 
 def geometric_height_from_geopotential_height(gh: xr.DataArray, R_earth: float = constants.R_earth) -> xr.DataArray:
@@ -164,10 +171,12 @@ def geometric_height_from_geopotential_height(gh: xr.DataArray, R_earth: float =
 
     where :math:`R_{earth}` is the average radius of the Earth (see :py:attr:`earthkit.meteo.constants.R_earth`)
     """
-    return xarray_ufunc(array.geometric_height_from_geopotential_height, gh, R_earth).assign_attrs({
-        "standard_name": "geometric_height",
-        "units": "m",
-    })
+    return xarray_ufunc(
+        array.geometric_height_from_geopotential_height,
+        gh,
+        R_earth,
+        xarray_ufunc_kwargs={"parameters": "geometric_height_above_sea"},
+    )
 
 
 def geometric_height_from_geopotential(z: xr.DataArray, R_earth: float = constants.R_earth) -> xr.DataArray:
@@ -198,10 +207,40 @@ def geometric_height_from_geopotential(z: xr.DataArray, R_earth: float = constan
         * :math:`g` is the gravitational acceleration on the surface of
           the Earth (see :py:attr:`earthkit.meteo.constants.g`)
     """
-    return xarray_ufunc(array.geometric_height_from_geopotential, z, R_earth).assign_attrs({
-        "standard_name": "geometric_height",
-        "units": "m",
-    })
+    return xarray_ufunc(
+        array.geometric_height_from_geopotential,
+        z,
+        R_earth,
+        xarray_ufunc_kwargs={"parameters": "geometric_height_above_sea"},
+    )
+
+
+def _below_surface(func, t_sfc, h_sfc, p_sfc, target_p, vertical_dim, xarray_ufunc_kwargs):
+    """Apply ``func`` elementwise to the surface inputs and the target pressures.
+
+    A list or 1D array ``target_p`` becomes a new leading dimension ``vertical_dim`` labelled
+    with its values. A number or a DataArray is passed unchanged (xarray broadcasting).
+    """
+    levels = False
+    if not isinstance(target_p, xr.DataArray):
+        values = np.asarray(target_p)
+        if values.ndim > 1:
+            raise ValueError(
+                '"target_p" must be a number, a list, a 1D array or an xarray.DataArray. Found an array of '
+                f"shape {values.shape}: wrap it into a DataArray to give the dimensions of the target levels."
+            )
+        if values.ndim == 1:
+            for x in (t_sfc, h_sfc, p_sfc):
+                if vertical_dim in getattr(x, "dims", ()) or vertical_dim in getattr(x, "coords", ()):
+                    raise ValueError(
+                        f'"vertical_dim" ("{vertical_dim}") must not be a dimension or coordinate of the surface '
+                        "inputs when target_p is a list or a 1D array."
+                    )
+            target_p = xr.DataArray(values, dims=[vertical_dim], coords={vertical_dim: values})
+            levels = True
+
+    res = xarray_ufunc(func, t_sfc, h_sfc, p_sfc, target_p, xarray_ufunc_kwargs=xarray_ufunc_kwargs)
+    return res.transpose(vertical_dim, ...) if levels else res
 
 
 def extrapolate_temperature_to_pressure_levels_below_surface(
@@ -229,10 +268,15 @@ def extrapolate_temperature_to_pressure_levels_below_surface(
     See :func:`earthkit.meteo.vertical.array.extrapolate_temperature_to_pressure_levels_below_surface`
     for the algorithm.
     """
-    return xarray_ufunc(_temperature_below_surface, t_sfc, h_sfc, p_sfc, target_p).assign_attrs({
-        "standard_name": "air_temperature",
-        "units": "K",
-    })
+    return _below_surface(
+        _temperature_below_surface,
+        t_sfc,
+        h_sfc,
+        p_sfc,
+        target_p,
+        vertical_dim=0,
+        xarray_ufunc_kwargs={"parameters": "temperature"},
+    )
 
 
 def extrapolate_geopotential_to_pressure_levels_below_surface(
@@ -260,7 +304,12 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     See :func:`earthkit.meteo.vertical.array.extrapolate_geopotential_to_pressure_levels_below_surface`
     for the algorithm.
     """
-    return xarray_ufunc(_geopotential_below_surface, t_sfc, h_sfc, p_sfc, target_p).assign_attrs({
-        "standard_name": "geopotential",
-        "units": "m2 s-2",
-    })
+    return _below_surface(
+        _geopotential_below_surface,
+        t_sfc,
+        h_sfc,
+        p_sfc,
+        target_p,
+        vertical_dim=0,
+        xarray_ufunc_kwargs={"parameters": "geopotential"},
+    )
