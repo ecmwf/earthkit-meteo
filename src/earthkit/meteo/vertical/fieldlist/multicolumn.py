@@ -282,8 +282,8 @@ def column_fieldlist(
     metadata: dict | None
         Metadata set on every output field.
     param_name: str
-        Name of the parameter of the output in ``FIELD_PARAMS``, empty to keep the one of the
-        template.
+        Name of the parameter of the output in ``PARAMS`` (the earthkit-utils parameter
+        database), empty to keep the one of the template.
 
     Returns
     -------

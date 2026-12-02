@@ -220,10 +220,15 @@ def test_pressure_names_and_attrs():
     outputs = ["full", "half", "delta", "alpha"]
     res = _xr().pressure_on_hybrid_levels(_da(CORE.p_surf, ("cell",)), CORE.A, CORE.B, output=outputs)
 
-    expected = [("pres", "Pa"), ("pres_half", "Pa"), ("hybrid_delta", "1"), ("hybrid_alpha", "1")]
-    for da, (name, units) in zip(res, expected):
+    expected = [
+        ("pres", {"long_name": "Pressure at full level", "standard_name": "air_pressure", "units": "Pa"}),
+        ("pres_half", {"long_name": "Pressure at half level", "standard_name": "air_pressure", "units": "Pa"}),
+        ("hybrid_delta", {"long_name": "Hybrid delta", "units": "1"}),
+        ("hybrid_alpha", {"long_name": "Hybrid alpha", "units": "1"}),
+    ]
+    for da, (name, attrs) in zip(res, expected):
         assert da.name == name
-        assert da.attrs == {"units": units}
+        assert da.attrs == attrs
 
 
 def test_pressure_input_attrs_not_copied():
@@ -232,7 +237,7 @@ def test_pressure_input_attrs_not_copied():
     res = _xr().pressure_on_hybrid_levels(sp, CORE.A, CORE.B)
 
     assert res.name == "pres"
-    assert res.attrs == {"units": "Pa"}
+    assert res.attrs == {"long_name": "Pressure at full level", "standard_name": "air_pressure", "units": "Pa"}
 
 
 @pytest.mark.parametrize("dims", [("y", "x"), ("x", "y")])
@@ -539,17 +544,47 @@ def test_height_geopotential_ground_without_zs():
 
 
 @pytest.mark.parametrize(
-    "func,kwargs,name,units",
+    "func,kwargs,name,attrs",
     [
-        ("relative_geopotential_thickness_on_hybrid_levels", {}, "rel_geopot_thick", "m2/s2"),
-        ("geopotential_on_hybrid_levels", {}, "z", "m2/s2"),
-        ("height_on_hybrid_levels", {}, "h", "m"),
-        ("height_on_hybrid_levels", {"h_reference": "sea"}, "h", "m"),
-        ("height_on_hybrid_levels", {"h_type": "geopotential"}, "gh", "gpm"),
-        ("height_on_hybrid_levels", {"h_type": "geopotential", "h_reference": "sea"}, "gh", "gpm"),
+        (
+            "relative_geopotential_thickness_on_hybrid_levels",
+            {},
+            "rel_geopot_thick",
+            {"long_name": "Relative geopotential thickness", "units": "m2/s2"},
+        ),
+        (
+            "geopotential_on_hybrid_levels",
+            {},
+            "z",
+            {"long_name": "Geopotential", "standard_name": "geopotential", "units": "m2 s-2"},
+        ),
+        (
+            "height_on_hybrid_levels",
+            {},
+            "h",
+            {"long_name": "Geometric height above ground", "standard_name": "height", "units": "m"},
+        ),
+        (
+            "height_on_hybrid_levels",
+            {"h_reference": "sea"},
+            "h",
+            {"long_name": "Geometric height above sea level", "standard_name": "altitude", "units": "m"},
+        ),
+        (
+            "height_on_hybrid_levels",
+            {"h_type": "geopotential"},
+            "gh",
+            {"long_name": "Geopotential height", "standard_name": "geopotential_height", "units": "m"},
+        ),
+        (
+            "height_on_hybrid_levels",
+            {"h_type": "geopotential", "h_reference": "sea"},
+            "gh",
+            {"long_name": "Geopotential height", "standard_name": "geopotential_height", "units": "m"},
+        ),
     ],
 )
-def test_profile_names_and_attrs(func, kwargs, name, units):
+def test_profile_names_and_attrs(func, kwargs, name, attrs):
     t, q, sp, zs = _grid_arrays(("y", "z", "x"))
     t.attrs.update(units="K", long_name="Temperature", standard_name="air_temperature", GRIB_paramId=130)
     t = t.assign_coords(lat=("y", [50.0, 51.0]))
@@ -562,7 +597,7 @@ def test_profile_names_and_attrs(func, kwargs, name, units):
     res = getattr(_xr(), func)(*args, CORE.A, CORE.B, **kwargs)
 
     assert res.name == name
-    assert res.attrs == {"units": units}
+    assert res.attrs == attrs
     assert res.dims == t.dims
     # the coordinates of t are kept
     np.testing.assert_array_equal(res["lat"].values, [50.0, 51.0])
@@ -578,7 +613,7 @@ def test_thickness_from_alpha_delta_names_and_attrs():
     res = _xr().relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(t, q, alpha, delta)
 
     assert res.name == "rel_geopot_thick"
-    assert res.attrs == {"units": "m2/s2"}
+    assert res.attrs == {"long_name": "Relative geopotential thickness", "units": "m2/s2"}
 
 
 def test_profile_without_vertical_coordinate():

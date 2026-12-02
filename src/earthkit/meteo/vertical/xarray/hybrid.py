@@ -24,8 +24,9 @@ try:
 except ImportError as e:
     raise RuntimeError("vertical.xarray.hybrid requires xarray") from e
 
+from earthkit.utils.parameters import PARAMS
+
 from earthkit.meteo.utils.decorators import xarray_ufunc
-from earthkit.meteo.utils.param import FIELD_PARAMS
 
 from .. import array
 from ._wrap import Arg, apply_vertical, check_vertical_dim, profile_arg, single_level_args, temporary_dim
@@ -41,7 +42,7 @@ __all__ = [
 _ALPHA_TOP = ("ifs", "arpege")
 _OUTPUTS = ("full", "half", "delta", "alpha")
 
-# name of the FIELD_PARAMS parameter of each output of pressure_on_hybrid_levels
+# name of the PARAMS (earthkit-utils parameter database) parameter of each output of pressure_on_hybrid_levels
 _PRESSURE_PARAMS = {
     "full": "pressure_full_level",
     "half": "pressure_half_level",
@@ -49,7 +50,7 @@ _PRESSURE_PARAMS = {
     "alpha": "hybrid_alpha",
 }
 
-# name of the FIELD_PARAMS parameter of height_on_hybrid_levels, as in the FieldList version
+# name of the PARAMS parameter of height_on_hybrid_levels, as in the FieldList version
 _HEIGHT_PARAMS = {
     ("geopotential", "ground"): "geopotential_height",
     ("geopotential", "sea"): "geopotential_height",
@@ -62,13 +63,15 @@ _PROBE_VALUES = {"t": 250.0, "q": 1e-3, "alpha": 1.0, "delta": 1e-2, "sp": 1e5, 
 
 
 def _set_param(da: xr.DataArray, param: str) -> xr.DataArray:
-    """Name ``da`` and set its "units" attribute from the parameter ``param`` of ``FIELD_PARAMS``.
+    """Name ``da`` and set its metadata from the parameter ``param`` of ``PARAMS``.
 
-    The other attributes are dropped, since they describe the input and not the result.
+    The name and the "long_name", "standard_name" and "units" attributes are the ones of the
+    parameter, with the undefined values left out. The other attributes are dropped, since
+    they describe the input and not the result.
     """
-    item = FIELD_PARAMS.get(param)
-    da.name = item["variable"]
-    da.attrs = {"units": item["units"]}
+    name, metadata = PARAMS.xarray_variable_and_metadata(param)
+    da.name = name
+    da.attrs = {k: v for k, v in metadata.items() if v is not None}
     return da
 
 
@@ -225,10 +228,10 @@ def pressure_on_hybrid_levels(
           cannot be requested on its own.
 
         As ``sp`` has no vertical dimension, the vertical dimension is the first dimension of the
-        results, followed by the dimensions of ``sp``. The name of each result is the one
-        of the parameter in the FieldList version of this function ("pres", "pres_half",
-        "hybrid_delta" and "hybrid_alpha"), its only attribute is "units". The coordinates of
-        ``sp`` are kept.
+        results, followed by the dimensions of ``sp``. Each result is named and described by
+        the parameter of the FieldList version of this function ("pres", "pres_half",
+        "hybrid_delta" and "hybrid_alpha"): its attributes are "long_name", "units" and
+        "standard_name" (when it is defined). The coordinates of ``sp`` are kept.
 
     See Also
     --------
@@ -356,8 +359,8 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
     xarray.DataArray
         Geopotential thickness (m2/s2) between the surface and the hybrid full-levels, with the
         layout of ``t``: the dimension order and the non-vertical coordinates are kept, the
-        vertical coordinate is the one of ``t``. It is named "rel_geopot_thick" and its only
-        attribute is "units".
+        vertical coordinate is the one of ``t``. It is named "rel_geopot_thick", with the
+        "long_name" and "units" attributes of that parameter.
 
     See Also
     --------
@@ -424,8 +427,8 @@ def relative_geopotential_thickness_on_hybrid_levels(
     xarray.DataArray
         Geopotential thickness (m2/s2) between the surface and the hybrid full-levels, with the
         layout of ``t``: the dimension order and the non-vertical coordinates are kept, the
-        vertical coordinate is the one of ``t``. It is named "rel_geopot_thick" and its only
-        attribute is "units".
+        vertical coordinate is the one of ``t``. It is named "rel_geopot_thick", with the
+        "long_name" and "units" attributes of that parameter.
 
     See Also
     --------
@@ -497,7 +500,8 @@ def geopotential_on_hybrid_levels(
     xarray.DataArray
         Geopotential (m2/s2) on the hybrid full-levels, with the layout of ``t``: the dimension
         order and the non-vertical coordinates are kept, the vertical coordinate is the one of
-        ``t``. It is named "z" and its only attribute is "units".
+        ``t``. It is named "z", with the "long_name", "standard_name" and "units" attributes
+        of the geopotential parameter.
 
     See Also
     --------
@@ -577,9 +581,10 @@ def height_on_hybrid_levels(
     xarray.DataArray
         Height (m) of the hybrid full-levels with respect to ``h_reference``, with the layout of
         ``t``: the dimension order and the non-vertical coordinates are kept, the vertical
-        coordinate is the one of ``t``. Its name and "units" attribute (its only attribute) are
-        the ones of the parameter in the FieldList version of this function: "h" (m) for
-        ``h_type="geometric"`` and "gh" (gpm) for ``h_type="geopotential"``.
+        coordinate is the one of ``t``. Its name and its "long_name", "standard_name" and
+        "units" attributes are the ones of the parameter in the FieldList version of this
+        function: "h" for ``h_type="geometric"`` (with a "long_name" and a "standard_name"
+        depending on ``h_reference``) and "gh" for ``h_type="geopotential"``.
 
     See Also
     --------

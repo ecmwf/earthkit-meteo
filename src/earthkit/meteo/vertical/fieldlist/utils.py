@@ -7,17 +7,16 @@
 # nor does it submit to any jurisdiction.
 #
 
-"""Helpers for building the outputs of vertical computation functions when using FieldList objects."""
+"""Helper classes for handling inputs to vertical computation functions when using FieldList objects."""
 
 from earthkit.data import FieldList  # type: ignore[import]
-
-from earthkit.meteo.utils.param import FIELD_PARAMS
+from earthkit.utils.parameters import PARAMS
 
 
 def to_resulting_fieldlist(arr, template=None, levels=None, vertical=None, metadata=None, param_name=""):
     metadata = metadata or {}
     if param_name:
-        param_item = FIELD_PARAMS.get(param_name)
+        param_item = PARAMS.get(param_name)
         param_metadata = {
             "variable": param_item["variable"],
             "units": param_item["units"],
