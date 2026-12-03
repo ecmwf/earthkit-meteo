@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sys
 import warnings
+from collections.abc import Mapping
 from importlib import import_module
 from typing import (
     TYPE_CHECKING,
@@ -35,9 +36,9 @@ ArrayLike: TypeAlias = Any
 def _add_optional(kwargs: dict, **optional: Any) -> None:
     """Add the optional keyword arguments to ``kwargs`` when they are not None.
 
-    ``vertical_dim``, ``coord_type`` and ``column_keys`` are only supported by some of the
-    implementations, so they are forwarded only when specified. The implementations use
-    their own defaults otherwise.
+    ``vertical_dim``, ``coord_type``, ``column_keys``, ``units`` and ``level_order`` are only
+    supported by some of the implementations, so they are forwarded only when specified. The
+    implementations use their own defaults otherwise.
     """
     kwargs.update({k: v for k, v in optional.items() if v is not None})
 
@@ -59,6 +60,38 @@ def _dispatch_extrapolate(func, t_sfc, h_sfc, p_sfc, target_p, **kwargs):
         return impl(t_sfc, h_sfc, p_sfc, target_p, **kwargs)
 
     return dispatch(func, xarray=True, fieldlist=True, array=True)(t_sfc, h_sfc, p_sfc, target_p, **kwargs)
+
+
+def _is_array_input(obj: Any) -> bool:
+    """Check whether ``obj`` is routed to the array implementation.
+
+    True for anything which is neither an xarray object nor a Field/FieldList: a mapping of CF
+    formula terms, a ``ParametricCoordinate`` carrier or an array. The xarray and earthkit-data
+    modules are never imported here: such an object can only exist when its module is loaded.
+    """
+    xr = sys.modules.get("xarray")
+    if xr is not None and isinstance(obj, (xr.Dataset, xr.DataArray)):
+        return False
+
+    ekd = sys.modules.get("earthkit.data")
+    if ekd is not None and isinstance(obj, (ekd.Field, ekd.FieldList)):
+        return False
+
+    return True
+
+
+def _check_array_terms(name: str, data: Any, terms: Any) -> None:
+    """Raise a clear error when an array input does not come with the terms of its coordinate.
+
+    The array implementations of the parametric functions describing a field take the vertical
+    coordinate in ``terms``: there is no metadata to read it from.
+    """
+    if terms is None and _is_array_input(data):
+        raise ValueError(
+            f'{name}: "terms" is required for array-like input: a mapping of CF formula term names '
+            '("a", "b", "ap", "sigma", "ps", ...) to values, or a ParametricCoordinate. An xarray '
+            "object or a FieldList reads the coordinate from its own metadata."
+        )
 
 
 @overload
@@ -491,6 +524,18 @@ def pressure_on_hybrid_levels(
 
 @overload
 def pressure_on_hybrid_levels(
+    sp: "xarray.Dataset",
+    A: "ArrayLike | xarray.DataArray | None" = None,
+    B: "ArrayLike | xarray.DataArray | None" = None,
+    levels: "ArrayLike | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    output: "Literal['full', 'half', 'delta', 'alpha', 'level'] | list | tuple" = "full",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray | tuple[xarray.DataArray | dict, ...]": ...
+
+
+@overload
+def pressure_on_hybrid_levels(
     sp: "FieldList | Field",
     A: "ArrayLike | None" = None,
     B: "ArrayLike | None" = None,
@@ -516,22 +561,28 @@ def pressure_on_hybrid_levels(
 
     Parameters
     ----------
-    sp : array-like | xarray.DataArray | FieldList | Field
-        Surface pressure (Pa). See the concrete implementations for details.
+    sp : array-like | xarray.DataArray | xarray.Dataset | FieldList | Field
+        Surface pressure (Pa). See the concrete implementations for details. With xarray input
+        an :class:`xarray.Dataset` is also accepted, as a carrier of the CF metadata of a
+        parametric vertical coordinate: the surface pressure is then the ``ps`` formula term of
+        the coordinate and ``A`` and ``B``, when None, are read from it (see Notes).
     A : array-like | xarray.DataArray | None
         A-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number (from the top of the
         atmosphere toward the surface). If the total number of (full) model levels
         is :math:`NLEV`, ``A`` must contain :math:`NLEV+1` values, one for each
         half-level. See [IFS-CY49R1-Dynamics]_ Chapter 2, Section 2.2.1. for
-        details. Required for array-like and xarray.DataArray input. Can be None for
-        FieldList/Field input if the coefficients can be resolved from the metadata of ``sp``.
+        details. Required for array-like input; with xarray input they are read from the
+        CF metadata of ``sp`` when it is a Dataset and they are None (see Notes). Can be None
+        for FieldList/Field input if the coefficients can be resolved from the metadata of
+        ``sp``.
     B : array-like | xarray.DataArray | None
         B-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number. Must have the same
         size and ordering as ``A``.
         See [IFS-CY49R1-Dynamics]_ Chapter 2, Section 2.2.1. for details.
-        Required for array-like and xarray.DataArray input. Can be None for
+        Required for array-like input; with xarray input they are read from the CF metadata of
+        ``sp`` when it is a Dataset and they are None (see Notes). Can be None for
         FieldList/Field input if the coefficients can be resolved from metadata of ``sp``.
     levels : array-like | None, default=None
         Specify the hybrid full-levels to return. Must be contiguous range of levels in
@@ -574,6 +625,24 @@ def pressure_on_hybrid_levels(
     --------
     hybrid_level_parameters
     relative_geopotential_thickness_on_hybrid_levels
+
+
+    Notes
+    -----
+    With xarray input the surface pressure and the coefficients can be read from the CF metadata
+    of a parametric vertical coordinate: open the file with
+    ``xr.open_dataset(f, decode_coords="all")`` and pass the :class:`xarray.Dataset` in place of
+    ``sp``. The half levels of a coordinate are its bounds variables, which a
+    :class:`xarray.DataArray` cannot carry, so a Dataset is the only carrier of the ``A`` and
+    ``B`` coefficients::
+
+        p_full, p_half = pressure_on_hybrid_levels(ds, output=["full", "half"])
+
+    Explicitly passed ``sp``, ``A`` and ``B`` always take priority over the values of the data.
+    The coordinate must be of the form :math:`p = A + B p_s`, and its full levels must be the
+    midpoints of its interfaces: a coordinate which is not, or levels which are not, raise a
+    ValueError pointing to :func:`pressure_on_parametric_levels`, which evaluates the formula of
+    any CF parametric coordinate at its own levels.
 
 
     Implementations
@@ -619,6 +688,18 @@ def relative_geopotential_thickness_on_hybrid_levels(
 
 @overload
 def relative_geopotential_thickness_on_hybrid_levels(
+    t: "xarray.DataArray",
+    q: "xarray.DataArray",
+    sp: "xarray.DataArray | float",
+    A: "ArrayLike | xarray.DataArray | None" = None,
+    B: "ArrayLike | xarray.DataArray | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def relative_geopotential_thickness_on_hybrid_levels(
     t: "FieldList",
     q: "FieldList",
     sp: "FieldList | Field",
@@ -654,11 +735,13 @@ def relative_geopotential_thickness_on_hybrid_levels(
     A : array-like | xarray.DataArray | None
         A-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Required for array-like and xarray.DataArray input. Can be None for
+        Required for array-like input; with xarray input they are read from the
+        CF metadata of the data when None (see Notes). Can be None for
         FieldList/Field input if the coefficients can be resolved from the metadata of ``sp``.
     B : array-like | xarray.DataArray | None, optional
         B-coefficients defining the hybrid levels. Must have the same size as ``A``.
-        Required for array-like and xarray.DataArray input. Can be None for
+        Required for array-like input; with xarray input they are read from the
+        CF metadata of the data when None (see Notes). Can be None for
         FieldList/Field input if the coefficients can be resolved from the metadata of ``sp``.
     alpha_top : {"ifs", "arpege"}, default="ifs"
         Option to initialise alpha at the top of the model atmosphere. Default is ``"ifs"``.
@@ -690,6 +773,18 @@ def relative_geopotential_thickness_on_hybrid_levels(
     --------
     pressure_on_hybrid_levels
     relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta
+
+
+    Notes
+    -----
+    With xarray input the ``A`` and ``B`` coefficients which are not passed are read from the CF
+    metadata of ``t``: open the file with ``xr.open_dataset(f, decode_coords="all")`` so that the
+    data carries its parametric vertical coordinate. They can only be read when the coordinate
+    defines its terms at the half levels, and a :class:`xarray.DataArray` cannot carry the
+    (level, bounds) variables of the half levels: a parametric coordinate coming from a netCDF
+    file therefore raises a ValueError pointing to :func:`pressure_on_parametric_levels` and
+    :func:`height_on_parametric_levels`, the functions to use for a parametric CF coordinate.
+    Explicitly passed coefficients always take priority.
 
 
     Implementations
@@ -851,6 +946,19 @@ def geopotential_on_hybrid_levels(
 
 @overload
 def geopotential_on_hybrid_levels(
+    t: "xarray.DataArray",
+    q: "xarray.DataArray",
+    zs: "xarray.DataArray | float",
+    sp: "xarray.DataArray | float",
+    A: "ArrayLike | xarray.DataArray | None" = None,
+    B: "ArrayLike | xarray.DataArray | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def geopotential_on_hybrid_levels(
     t: "FieldList",
     q: "FieldList",
     zs: "FieldList | Field",
@@ -890,12 +998,14 @@ def geopotential_on_hybrid_levels(
     A : array-like | xarray.DataArray | None, optional
         A-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Required for array-like and xarray.DataArray input. Can be None for
+        Required for array-like input; with xarray input they are read from the
+        CF metadata of the data when None (see Notes). Can be None for
         FieldList/Field input if the coefficients can be resolved from metadata.
     B : array-like | xarray.DataArray | None, optional
         B-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Must have the same size as ``A``. Required for array-like and xarray.DataArray input.
+        Must have the same size as ``A``. Required for array-like input; with xarray input they are read from the
+        CF metadata of the data when None (see Notes).
         Can be None for FieldList/Field input if the coefficients can be resolved from metadata.
     alpha_top : {"ifs", "arpege"}, optional
         Option to initialise alpha at the top of the model atmosphere. Default is ``"ifs"``.
@@ -926,6 +1036,18 @@ def geopotential_on_hybrid_levels(
     --------
     pressure_on_hybrid_levels
     relative_geopotential_thickness_on_hybrid_levels
+
+
+    Notes
+    -----
+    With xarray input the ``A`` and ``B`` coefficients which are not passed are read from the CF
+    metadata of ``t``: open the file with ``xr.open_dataset(f, decode_coords="all")`` so that the
+    data carries its parametric vertical coordinate. They can only be read when the coordinate
+    defines its terms at the half levels, and a :class:`xarray.DataArray` cannot carry the
+    (level, bounds) variables of the half levels: a parametric coordinate coming from a netCDF
+    file therefore raises a ValueError pointing to :func:`pressure_on_parametric_levels` and
+    :func:`height_on_parametric_levels`, the functions to use for a parametric CF coordinate.
+    Explicitly passed coefficients always take priority.
 
 
     Implementations
@@ -968,6 +1090,21 @@ def height_on_hybrid_levels(
     sp: "xarray.DataArray | float",
     A: "ArrayLike | xarray.DataArray",
     B: "ArrayLike | xarray.DataArray",
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def height_on_hybrid_levels(
+    t: "xarray.DataArray",
+    q: "xarray.DataArray",
+    zs: "xarray.DataArray | float | None",
+    sp: "xarray.DataArray | float",
+    A: "ArrayLike | xarray.DataArray | None" = None,
+    B: "ArrayLike | xarray.DataArray | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     h_type: Literal["geometric", "geopotential"] = "geometric",
     h_reference: Literal["ground", "sea"] = "ground",
@@ -1021,12 +1158,14 @@ def height_on_hybrid_levels(
     A : array-like | xarray.DataArray | None, optional
         A-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Required for array-like and xarray.DataArray input. Can be None for
+        Required for array-like input; with xarray input they are read from the
+        CF metadata of the data when None (see Notes). Can be None for
         FieldList/Field input if the coefficients can be resolved from metadata.
     B : array-like | xarray.DataArray | None, optional
         B-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Must have the same size as ``A``. Required for array-like and xarray.DataArray input.
+        Must have the same size as ``A``. Required for array-like input; with xarray input they are read from the
+        CF metadata of the data when None (see Notes).
         Can be None for FieldList/Field input if the coefficients can be resolved from metadata.
     alpha_top : {"ifs", "arpege"}, default="ifs"
         Option to initialise alpha at the top of the model atmosphere.
@@ -1074,6 +1213,18 @@ def height_on_hybrid_levels(
     relative_geopotential_thickness_on_hybrid_levels
 
 
+    Notes
+    -----
+    With xarray input the ``A`` and ``B`` coefficients which are not passed are read from the CF
+    metadata of ``t``: open the file with ``xr.open_dataset(f, decode_coords="all")`` so that the
+    data carries its parametric vertical coordinate. They can only be read when the coordinate
+    defines its terms at the half levels, and a :class:`xarray.DataArray` cannot carry the
+    (level, bounds) variables of the half levels: a parametric coordinate coming from a netCDF
+    file therefore raises a ValueError pointing to :func:`pressure_on_parametric_levels` and
+    :func:`height_on_parametric_levels`, the functions to use for a parametric CF coordinate.
+    Explicitly passed coefficients always take priority.
+
+
     Implementations
     ---------------
     :func:`height_on_hybrid_levels` calls one of the following implementations depending on
@@ -1115,6 +1266,23 @@ def interpolate_hybrid_to_pressure_levels(
     sp: "xarray.DataArray | float",
     A: "ArrayLike | xarray.DataArray",
     B: "ArrayLike | xarray.DataArray",
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "xarray.DataArray | float | None" = None,
+    aux_bottom_p: "xarray.DataArray | float | None" = None,
+    aux_top_data: "xarray.DataArray | float | None" = None,
+    aux_top_p: "xarray.DataArray | float | None" = None,
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def interpolate_hybrid_to_pressure_levels(
+    data: "xarray.DataArray",
+    target_p: "ArrayLike | xarray.DataArray",
+    sp: "xarray.DataArray | float",
+    A: "ArrayLike | xarray.DataArray | None" = None,
+    B: "ArrayLike | xarray.DataArray | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     interpolation: Literal["linear", "log", "nearest"] = "linear",
     aux_bottom_data: "xarray.DataArray | float | None" = None,
@@ -1173,12 +1341,14 @@ def interpolate_hybrid_to_pressure_levels(
     A : ArrayLike | xarray.DataArray | None, optional
         A-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Required for array-like and xarray.DataArray input. Can be None for
+        Required for array-like input; with xarray input they are read from the
+        CF metadata of the data when None (see Notes). Can be None for
         FieldList/Field input if the coefficients can be resolved from metadata.
     B : ArrayLike | xarray.DataArray | None, optional
         B-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number.
-        Must have the same size as ``A``. Required for array-like and xarray.DataArray input.
+        Must have the same size as ``A``. Required for array-like input; with xarray input they are read from the
+        CF metadata of the data when None (see Notes).
         Can be None for FieldList/Field input if the coefficients can be resolved from metadata.
     alpha_top : {"ifs", "arpege"}, default="ifs"
         Option to initialise the alpha parameter at the top of the model atmosphere.
@@ -1227,6 +1397,20 @@ def interpolate_hybrid_to_pressure_levels(
     See Also
     --------
     interpolate_monotonic
+
+
+    Notes
+    -----
+    With xarray input the ``A`` and ``B`` coefficients which are not passed are read from the CF
+    metadata of ``data``: open the file with ``xr.open_dataset(f, decode_coords="all")`` so that
+    the data carries its parametric vertical coordinate. Only the pressure at the full levels of
+    ``data`` is needed here, so a coordinate which only defines its terms at the full levels is
+    enough: as a :class:`xarray.DataArray` cannot carry the (level, bounds) variables of the half
+    levels, the interpolation is then made from the pressure given by the formula of the
+    coordinate at its full levels, instead of the midpoints of the hybrid definition. Explicitly
+    passed coefficients always take priority, and ``sp`` stays required::
+
+        res = interpolate_hybrid_to_pressure_levels(ds.t, [85000.0, 50000.0], ds.ps)
 
 
     Implementations
@@ -1289,6 +1473,28 @@ def interpolate_hybrid_to_height_levels(
     sp: "xarray.DataArray | float",
     A: "ArrayLike | xarray.DataArray",
     B: "ArrayLike | xarray.DataArray",
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "xarray.DataArray | float | None" = None,
+    aux_bottom_h: "xarray.DataArray | float | None" = None,
+    aux_top_data: "xarray.DataArray | float | None" = None,
+    aux_top_h: "xarray.DataArray | float | None" = None,
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def interpolate_hybrid_to_height_levels(
+    data: "xarray.DataArray",
+    target_h: "ArrayLike | xarray.DataArray",
+    t: "xarray.DataArray",
+    q: "xarray.DataArray",
+    zs: "xarray.DataArray | float | None",
+    sp: "xarray.DataArray | float",
+    A: "ArrayLike | xarray.DataArray | None" = None,
+    B: "ArrayLike | xarray.DataArray | None" = None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     h_type: Literal["geometric", "geopotential"] = "geometric",
     h_reference: Literal["ground", "sea"] = "ground",
@@ -1450,13 +1656,15 @@ def interpolate_hybrid_to_height_levels(
     sp : array-like | xarray.DataArray | FieldList | Field | float
         Surface pressure (Pa).
     A : array-like | xarray.DataArray | None, optional
-        A-coefficients defining the hybrid levels. Required for array-like and xarray.DataArray
-        input. If None (default), must be resolvable from metadata (FieldList only).
+        A-coefficients defining the hybrid levels. Required for array-like input; with xarray
+        input they are read from the CF metadata of the data when None (see Notes). If None
+        (default), must be resolvable from metadata (FieldList only).
         See :func:`hybrid_level_parameters` for details.
     B : array-like | xarray.DataArray | None, optional
         B-coefficients defining the hybrid levels. Must have the same size as ``A``. Required
-        for array-like and xarray.DataArray input. If None (default), must be resolvable from
-        metadata (FieldList only).
+        for array-like input; with xarray input they are read from the CF metadata of the data
+        when None (see Notes). If None (default), must be resolvable from metadata (FieldList
+        only).
     alpha_top : str, optional
         Option to initialise alpha at the top of the model atmosphere. Default is ``"ifs"``.
         See :func:`pressure_on_hybrid_levels` for details.
@@ -1513,6 +1721,18 @@ def interpolate_hybrid_to_height_levels(
     interpolate_monotonic
 
 
+    Notes
+    -----
+    With xarray input the ``A`` and ``B`` coefficients which are not passed are read from the CF
+    metadata of ``data``: open the file with ``xr.open_dataset(f, decode_coords="all")`` so that
+    the data carries its parametric vertical coordinate. They can only be read when the
+    coordinate defines its terms at the half levels, and a :class:`xarray.DataArray` cannot carry
+    the (level, bounds) variables of the half levels: a parametric coordinate coming from a
+    netCDF file therefore raises a ValueError pointing to :func:`pressure_on_parametric_levels`
+    and :func:`height_on_parametric_levels`, the functions to use for a parametric CF coordinate.
+    Explicitly passed coefficients always take priority.
+
+
     Implementations
     ---------------
     :func:`interpolate_hybrid_to_height_levels` calls one of the following implementations
@@ -1562,6 +1782,1332 @@ def interpolate_hybrid_to_height_levels(
 
     return dispatch(interpolate_hybrid_to_height_levels, xarray=True, fieldlist=True, array=True)(
         data, target_h, t, q, zs, sp, **_kwargs
+    )
+
+
+@overload
+def pressure_on_parametric_levels(
+    data: "Mapping[str, ArrayLike]",
+    standard_name: str | None = None,
+    terms: "Mapping[str, ArrayLike] | None" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    output: "Literal['full', 'half', 'alpha', 'delta'] | list | tuple" = "full",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "int | None" = None,
+    units: "Mapping[str, str] | None" = None,
+    level_order: "Literal['auto', 'top_to_surface', 'surface_to_top'] | None" = None,
+) -> "ArrayLike | tuple[ArrayLike, ...]": ...
+
+
+@overload
+def pressure_on_parametric_levels(
+    data: "xarray.Dataset | xarray.DataArray",
+    standard_name: str | None = None,
+    terms: "Any" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    output: "Literal['full', 'half', 'alpha', 'delta'] | list | tuple" = "full",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray | tuple[xarray.DataArray, ...]": ...
+
+
+@overload
+def pressure_on_parametric_levels(
+    data: "FieldList",
+    standard_name: str | None = None,
+    terms: "Mapping[str, Any] | None" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    output: "Literal['full', 'half', 'alpha', 'delta'] | list | tuple" = "full",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    column_keys: "list[str] | None" = None,
+) -> "FieldList | tuple[FieldList, ...]": ...
+
+
+def pressure_on_parametric_levels(
+    data: "Mapping[str, ArrayLike] | xarray.Dataset | xarray.DataArray | FieldList | Any",
+    standard_name: str | None = None,
+    terms: Any = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    output: "str | list | tuple" = "full",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+    units: "Mapping[str, str] | None" = None,
+    level_order: "Literal['auto', 'top_to_surface', 'surface_to_top'] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList | tuple":
+    r"""Compute pressure and related parameters on CF parametric vertical levels.
+
+    The pressure of the levels of a parametric vertical coordinate is evaluated from the
+    formula of the coordinate, given either as a mapping of its CF (Appendix D) formula terms,
+    read from the CF metadata of an xarray object or read from the GRIB metadata of a
+    FieldList.
+
+    Parameters
+    ----------
+    data : mapping | xarray.Dataset | xarray.DataArray | FieldList
+        The vertical coordinate, in one of the following forms:
+
+        - mapping: the CF formula terms of the coordinate, as a mapping of term name
+          (``"a"``, ``"b"``, ``"ap"``, ``"sigma"``, ``"lev"``, ``"eta"``, ``"ps"``, ``"p0"``,
+          ``"ptop"``) to array-like or scalar values. The level-dependent terms are 1D arrays
+          with one value per full level, and ``standard_name`` is required. A
+          ``ParametricCoordinate`` (see :py:meth:`earthkit.meteo.vertical.array.ParametricCoordinate`)
+          is also accepted.
+        - xarray.Dataset | xarray.DataArray: data carrying a parametric CF vertical coordinate,
+          typically ``xr.open_dataset(f, decode_coords="all")``. A Dataset also carries the
+          bounds of the coordinate, i.e. its terms at the half levels, while a DataArray only
+          carries the terms at the full levels: the "half", "alpha" and "delta" outputs then
+          need ``half_terms`` or ``half_levels="midpoint"``.
+        - FieldList: fields on parametric GRIB levels, one field for each full level of every
+          vertical column. The level definition is read from the raw GRIB metadata of the
+          "hybrid" (105/109), "hybridPressure" (119), "sigma" (GRIB2 104) and "hybridHeight"
+          (118) level types; the "generalVerticalLayer" (150) levels of ICON have no pressure.
+          The field list can also hold the surface pressure: the "sp" or "lnsp" field(s).
+
+    standard_name : str, optional
+        CF standard_name of the vertical coordinate. Required with a mapping; with an xarray
+        object or a FieldList it selects the coordinate to read when there are several, or
+        overrides the one of the metadata.
+    terms : mapping | xarray object | FieldList | Field | number, optional
+        Values overriding the terms read from ``data``, term by term. For FieldList input the
+        ``ps`` term is the surface pressure, required when it is not one of the fields of
+        ``data``: a Field or FieldList with one field per column (or a single one for all the
+        columns) or a number.
+    half_terms : mapping, optional
+        Level-dependent terms at the half levels (the layer interfaces): 1D arrays of length
+        :math:`NLEV + 1` or ``(NLEV, 2)`` CF bounds arrays.
+    output : str | list | tuple, default="full"
+        The outputs to return, as a single name or a list/tuple of names:
+
+        - ``"full"``: pressure (Pa) on the full levels, from the formula of the coordinate
+          when it defines its terms at the full levels and from the mean of the interfaces
+          when it only defines the half levels.
+        - ``"half"``: pressure (Pa) on the half levels (:math:`NLEV + 1` interfaces).
+        - ``"alpha"``: the alpha parameter of the layer scheme, and ``"delta"``: its delta
+          parameter (the log-pressure difference of the interfaces of a layer), as in
+          :func:`pressure_on_hybrid_levels`.
+
+    half_levels : {"bounds", "midpoint"}, default="bounds"
+        What to do when the interfaces are needed and the data does not define them:
+        ``"bounds"`` raises a ValueError, ``"midpoint"`` reconstructs them from the full-level
+        terms with the surface-upward recurrence :math:`c_{k-1/2} = 2 c_k - c_{k+1/2}`, which
+        is only possible for the linear coordinates with a known surface value, and is
+        validated. Nothing is ever reconstructed automatically.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``data``:
+
+        - mapping: the number of the axis corresponding to the vertical coordinate in the
+          output arrays (default: 0).
+        - xarray object: the name of the vertical dimension of the full-level outputs
+          (default: the one of the CF coordinate). The "half" output has the dimension
+          ``f"{vertical_dim}_half"``.
+        - FieldList: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for a mapping and for xarray input.
+    units : mapping, optional
+        Only for a mapping. Units of the dimensional terms: term name -> unit string (e.g.
+        ``{"ps": "hPa"}``); the values are converted to SI. Missing units are taken as Pa. See
+        :py:meth:`earthkit.meteo.vertical.array.pressure_on_parametric_levels`. The units of an
+        xarray object and of a FieldList are read from their metadata.
+    level_order : {"auto", "top_to_surface", "surface_to_top"}, optional
+        Only for a mapping. Order of the level-dependent terms; "auto" (default) infers it from
+        the values. The results keep the order of the input. The order of an xarray object and
+        of a FieldList is read from their metadata.
+
+    Returns
+    -------
+    array-like | xarray.DataArray | FieldList | tuple
+        One result per requested ``output``, in the order of ``output`` (a single object when
+        only one is requested): pressure (Pa) and/or the related parameters on the parametric
+        levels, of the same type as ``data``. The vertical axis/dimension/fields are the ones
+        of the input, and the half-level results have :math:`NLEV + 1` levels.
+
+    Raises
+    ------
+    ValueError
+        For an unsupported vertical coordinate (including the height-based ones, which have no
+        pressure: use :func:`height_on_parametric_levels`), for unknown or missing formula
+        terms, for incompatible units, for missing interfaces with
+        ``half_levels="bounds"``, or when a failed midpoint reconstruction is validated.
+
+    See Also
+    --------
+    height_on_parametric_levels
+    pressure_on_hybrid_levels
+    interpolate_parametric_to_pressure_levels
+
+
+    Notes
+    -----
+    The pressure-based CF (Appendix D) atmosphere coordinates, with the surface pressure
+    :math:`p_s`, are:
+
+    - ``atmosphere_ln_pressure_coordinate``: :math:`p = p_0 e^{-lev}`
+    - ``atmosphere_sigma_coordinate``: :math:`p = p_{top} + \sigma (p_s - p_{top})`
+    - ``atmosphere_hybrid_sigma_pressure_coordinate``: :math:`p = a p_0 + b p_s`, also
+      written :math:`p = ap + b p_s` with the pressure term ``ap``
+    - ``atmosphere_hybrid_sigma_ln_pressure_coordinate``: :math:`p = p_0 \eta (p_s/p_0)^b`
+
+    The height-based ones, ``atmosphere_hybrid_height_coordinate`` and
+    ``atmosphere_sleve_coordinate``, raise a ValueError pointing to
+    :func:`height_on_parametric_levels`.
+
+    A term which the data does not define is taken as zero, so a coordinate written
+    :math:`p = b p_s` needs no ``a`` and no ``p0``, and a sigma coordinate without ``ptop`` is
+    :math:`p = \sigma p_s`. Term names are matched case-insensitively.
+
+    A coordinate of the form :math:`p = A + B p_s` (ln-pressure, sigma, hybrid sigma
+    pressure, and the GRIB "hybrid" and "hybridPressure" level types) whose input has
+    half-level terms only, or whose full-level terms are the midpoints of the half-level ones,
+    is delegated to :func:`pressure_on_hybrid_levels`: the results are then identical to the
+    hybrid definition. All the other cases evaluate the formula directly.
+
+
+    Implementations
+    ---------------
+    :func:`pressure_on_parametric_levels` calls one of the following implementations depending
+    on the type of the ``data`` argument:
+
+    - :py:meth:`earthkit.meteo.vertical.array.pressure_on_parametric_levels` for a mapping of
+      CF formula terms (array-like)
+    - :py:meth:`earthkit.meteo.vertical.xarray.pressure_on_parametric_levels` for an
+      xarray.Dataset or xarray.DataArray
+    - :py:meth:`earthkit.meteo.vertical.fieldlist.pressure_on_parametric_levels` for FieldList
+
+    The function returns an object of the same type as the ``data`` argument.
+
+
+    Examples
+    --------
+    The pressure of a CF sigma coordinate, from a mapping of its formula terms:
+
+    >>> import numpy as np
+    >>> from earthkit.meteo.vertical import pressure_on_parametric_levels
+    >>> pressure_on_parametric_levels(
+    ...     {"sigma": [0.2, 0.7], "ps": 1e5}, standard_name="atmosphere_sigma_coordinate"
+    ... )
+    array([20000., 70000.])
+
+    From an xarray object, where the coordinate and its terms are read from the CF metadata:
+
+    >>> import xarray as xr
+    >>> ds = xr.open_dataset("parametric_hybrid_ap_137.nc", decode_coords="all")
+    >>> p = pressure_on_parametric_levels(ds)  # the interfaces of the Dataset are available
+    >>> p = pressure_on_parametric_levels(ds.t, output="full")  # a DataArray: full levels only
+    """
+    _kwargs = dict(
+        standard_name=standard_name,
+        terms=terms,
+        half_terms=half_terms,
+        output=output,
+        half_levels=half_levels,
+    )
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys, units=units, level_order=level_order)
+
+    if _is_array_input(data):
+        from earthkit.meteo.vertical import array
+
+        return array.pressure_on_parametric_levels(data, **_kwargs)
+
+    return dispatch(pressure_on_parametric_levels, match="data", xarray=True, fieldlist=True, array=True)(
+        data, **_kwargs
+    )
+
+
+@overload
+def height_on_parametric_levels(
+    data: "Mapping[str, ArrayLike]",
+    standard_name: str | None = None,
+    terms: "Mapping[str, ArrayLike] | None" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    t: "ArrayLike | None" = None,
+    q: "ArrayLike | None" = None,
+    zs: "ArrayLike | float | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    output: "Literal['full', 'half'] | list | tuple" = "full",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "int | None" = None,
+    units: "Mapping[str, str] | None" = None,
+    level_order: "Literal['auto', 'top_to_surface', 'surface_to_top'] | None" = None,
+) -> "ArrayLike | tuple[ArrayLike, ...]": ...
+
+
+@overload
+def height_on_parametric_levels(
+    data: "xarray.Dataset | xarray.DataArray",
+    standard_name: str | None = None,
+    terms: "Any" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    t: "xarray.DataArray | None" = None,
+    q: "xarray.DataArray | None" = None,
+    zs: "xarray.DataArray | float | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    output: "Literal['full', 'half'] | list | tuple" = "full",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray | tuple[xarray.DataArray, ...]": ...
+
+
+@overload
+def height_on_parametric_levels(
+    data: "FieldList",
+    standard_name: str | None = None,
+    terms: "Mapping[str, Any] | None" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    t: "FieldList | None" = None,
+    q: "FieldList | None" = None,
+    zs: "FieldList | Field | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    output: "Literal['full', 'half'] | list | tuple" = "full",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    column_keys: "list[str] | None" = None,
+) -> "FieldList | tuple[FieldList, ...]": ...
+
+
+def height_on_parametric_levels(
+    data: "Mapping[str, ArrayLike] | xarray.Dataset | xarray.DataArray | FieldList | Any",
+    standard_name: str | None = None,
+    terms: Any = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    t: "ArrayLike | xarray.DataArray | FieldList | None" = None,
+    q: "ArrayLike | xarray.DataArray | FieldList | None" = None,
+    zs: "ArrayLike | xarray.DataArray | FieldList | Field | float | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    output: "str | list | tuple" = "full",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+    units: "Mapping[str, str] | None" = None,
+    level_order: "Literal['auto', 'top_to_surface', 'surface_to_top'] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList | tuple":
+    r"""Compute the height on CF parametric vertical levels.
+
+    For a height-based vertical coordinate the height comes from the formula of the
+    coordinate; for a pressure-based one it comes from the same hydrostatic integration as
+    :func:`height_on_hybrid_levels`, which needs the temperature, the specific humidity and
+    the surface geopotential.
+
+    Parameters
+    ----------
+    data : mapping | xarray.Dataset | xarray.DataArray | FieldList
+        The vertical coordinate, as in :func:`pressure_on_parametric_levels`: a mapping of CF
+        formula terms (with ``standard_name``), an xarray object carrying a parametric CF
+        vertical coordinate or a FieldList on parametric GRIB levels. For FieldList input the
+        height is defined for the height-based "hybridHeight" (118) levels, for the
+        "generalVerticalLayer" (150, ICON) levels with the interface heights passed as
+        ``terms={"hhl": ...}`` and, by the hydrostatic integration, for the pressure-based
+        "hybrid" (105/109), "hybridPressure" (119) and "sigma" (GRIB2 104) levels.
+    standard_name : str, optional
+        CF standard_name of the vertical coordinate. Required with a mapping.
+    terms : mapping | xarray object | FieldList | Field | number, optional
+        Values overriding the terms read from ``data``, term by term. For FieldList input the
+        ``orog`` term is the orography of a "hybridHeight" coordinate and the ``hhl`` term the
+        field list of interface heights of a "generalVerticalLayer" coordinate.
+    half_terms : mapping, optional
+        Level-dependent terms at the half levels (the layer interfaces).
+    t : array-like | xarray.DataArray | FieldList | None, optional
+        Temperature (K) on the parametric full levels. Required for a pressure-based
+        coordinate, unused for a height-based one. For FieldList input it can be part of
+        ``data``, which then also holds the surface pressure.
+    q : array-like | xarray.DataArray | FieldList | None, optional
+        Specific humidity (kg/kg) on the same levels as ``t``. Required for a pressure-based
+        coordinate.
+    zs : array-like | xarray.DataArray | FieldList | Field | float | None, optional
+        Surface geopotential (m2/s2). Required for a pressure-based coordinate, unless
+        ``h_type`` is ``"geopotential"`` and ``h_reference`` is ``"ground"``. For the
+        ``atmosphere_hybrid_height_coordinate`` it is the orography (``orog = zs / g``) when
+        the ``orog`` term is not defined.
+    alpha_top : {"ifs", "arpege"}, default="ifs"
+        Option to initialise alpha at the top of the model atmosphere, for the pressure-based
+        coordinates. See :func:`pressure_on_hybrid_levels` for details.
+    h_type : {"geometric", "geopotential"}, default="geometric"
+        Type of height to compute: geometric (m) or geopotential height (m).
+    h_reference : {"ground", "sea"}, default="ground"
+        Reference level of the height: the ground/surface or the sea level.
+    output : str | list | tuple, default="full"
+        The outputs to return: ``"full"`` (the level values) and/or ``"half"`` (the layer
+        interfaces). The height at the interfaces is only defined for a height-based
+        coordinate.
+    half_levels : {"bounds", "midpoint"}, default="bounds"
+        Behaviour when the interfaces are needed and the data does not define them. See
+        :func:`pressure_on_parametric_levels`.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification, as in :func:`pressure_on_parametric_levels`: the
+        axis number for a mapping, the dimension name for an xarray object (default: the one
+        of the CF coordinate, or of ``t`` for a pressure-based coordinate) and not supported
+        for FieldList input.
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys identifying a vertical column. See
+        :func:`pressure_on_parametric_levels`.
+    units : mapping, optional
+        Only for a mapping. Units of the dimensional terms: term name -> unit string (e.g.
+        ``{"orog": "km"}``); the values are converted to SI. Missing units are taken as Pa for
+        the pressure terms and m for the height terms.
+    level_order : {"auto", "top_to_surface", "surface_to_top"}, optional
+        Only for a mapping. Order of the level-dependent terms; "auto" (default) infers it
+        from the values. The results keep the order of the input.
+
+    Returns
+    -------
+    array-like | xarray.DataArray | FieldList | tuple
+        Height (m) on the parametric levels, with respect to ``h_reference`` and of the type
+        ``h_type``: one result per requested ``output``, in the order of ``output`` (a single
+        object when only one is requested), of the same type as ``data``. For a pressure-based
+        coordinate the layout follows ``t``; for a height-based one the vertical axis comes
+        first, followed by the dimensions of the surface terms.
+
+    Raises
+    ------
+    ValueError
+        For an unsupported vertical coordinate, for unknown or missing formula terms (the
+        orography of a height-based coordinate, ``t``, ``q`` or ``zs`` of a pressure-based
+        one), for incompatible units, for the ``"half"`` output of a pressure-based coordinate
+        and for a pressure-based coordinate whose full levels are not the midpoints of its
+        interfaces (the hydrostatic integration would place the layers at the wrong levels).
+
+    See Also
+    --------
+    pressure_on_parametric_levels
+    height_on_hybrid_levels
+    interpolate_parametric_to_height_levels
+
+
+    Notes
+    -----
+    The height-based CF (Appendix D) atmosphere coordinates are:
+
+    - ``atmosphere_hybrid_height_coordinate``: :math:`z = a + b\,orog`, with the orography
+      :math:`orog`
+    - ``atmosphere_sleve_coordinate``: :math:`z = a z_{top} + b_1 z_{surf1} + b_2 z_{surf2}`
+
+    Their formula gives the altitude above the geoid/datum, so ``h_reference="sea"`` returns
+    that value and ``h_reference="ground"`` subtracts the surface altitude (``orog`` or
+    ``zsurf1 + zsurf2``, or the bottom interface for the GRIB "generalVerticalLayer" levels).
+    With ``h_type="geopotential"`` the absolute height of the level and the one of the surface
+    are first converted with :func:`geopotential_height_from_geometric_height` and then
+    subtracted.
+
+    A pressure-based coordinate is integrated hydrostatically between the layer interfaces,
+    as in :func:`height_on_hybrid_levels`, and the height of the interface of the surface
+    pressure is the value of the formula there.
+
+
+    Implementations
+    ---------------
+    :func:`height_on_parametric_levels` calls one of the following implementations depending on
+    the type of the ``data`` argument:
+
+    - :py:meth:`earthkit.meteo.vertical.array.height_on_parametric_levels` for a mapping of CF
+      formula terms (array-like)
+    - :py:meth:`earthkit.meteo.vertical.xarray.height_on_parametric_levels` for an
+      xarray.Dataset or xarray.DataArray
+    - :py:meth:`earthkit.meteo.vertical.fieldlist.height_on_parametric_levels` for FieldList
+
+    The function returns an object of the same type as the ``data`` argument.
+
+
+    Examples
+    --------
+    The height of a CF hybrid height coordinate, from a mapping of its formula terms:
+
+    >>> from earthkit.meteo.vertical import height_on_parametric_levels
+    >>> height_on_parametric_levels(
+    ...     {"a": [1000.0, 500.0], "b": [0.5, 1.0], "orog": 100.0},
+    ...     standard_name="atmosphere_hybrid_height_coordinate",
+    ... )
+    array([950., 500.])
+
+    The height on the pressure-based levels of an xarray object, with the hydrostatic
+    integration:
+
+    >>> import xarray as xr
+    >>> ds = xr.open_dataset("parametric_hybrid_ap_137.nc", decode_coords="all")
+    >>> h = height_on_parametric_levels(ds, t=ds.t, q=ds.q, zs=ds.zs)
+    """
+    _kwargs = dict(
+        standard_name=standard_name,
+        terms=terms,
+        half_terms=half_terms,
+        t=t,
+        q=q,
+        zs=zs,
+        alpha_top=alpha_top,
+        h_type=h_type,
+        h_reference=h_reference,
+        output=output,
+        half_levels=half_levels,
+    )
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys, units=units, level_order=level_order)
+
+    if _is_array_input(data):
+        from earthkit.meteo.vertical import array
+
+        return array.height_on_parametric_levels(data, **_kwargs)
+
+    return dispatch(height_on_parametric_levels, match="data", xarray=True, fieldlist=True, array=True)(data, **_kwargs)
+
+
+@overload
+def interpolate_parametric_to_pressure_levels(
+    data: "ArrayLike",
+    target_p: "ArrayLike",
+    standard_name: str | None = None,
+    terms: "Mapping[str, ArrayLike] | None" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "ArrayLike | None" = None,
+    aux_bottom_p: "ArrayLike | None" = None,
+    aux_top_data: "ArrayLike | None" = None,
+    aux_top_p: "ArrayLike | None" = None,
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "int | None" = None,
+    units: "Mapping[str, str] | None" = None,
+    level_order: "Literal['auto', 'top_to_surface', 'surface_to_top'] | None" = None,
+) -> "ArrayLike": ...
+
+
+@overload
+def interpolate_parametric_to_pressure_levels(
+    data: "xarray.DataArray",
+    target_p: "ArrayLike | xarray.DataArray",
+    standard_name: str | None = None,
+    terms: "Any" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "xarray.DataArray | float | None" = None,
+    aux_bottom_p: "xarray.DataArray | float | None" = None,
+    aux_top_data: "xarray.DataArray | float | None" = None,
+    aux_top_p: "xarray.DataArray | float | None" = None,
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def interpolate_parametric_to_pressure_levels(
+    data: "FieldList",
+    target_p: "ArrayLike | FieldList | Field",
+    standard_name: str | None = None,
+    terms: "Mapping[str, Any] | None" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "float | FieldList | Field | None" = None,
+    aux_bottom_p: "float | FieldList | Field | None" = None,
+    aux_top_data: "float | FieldList | Field | None" = None,
+    aux_top_p: "float | FieldList | Field | None" = None,
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    column_keys: "list[str] | None" = None,
+) -> "FieldList": ...
+
+
+def interpolate_parametric_to_pressure_levels(
+    data: "ArrayLike | xarray.DataArray | FieldList",
+    target_p: "ArrayLike | xarray.DataArray | FieldList | Field",
+    standard_name: str | None = None,
+    terms: Any = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_bottom_p: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_top_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_top_p: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+    units: "Mapping[str, str] | None" = None,
+    level_order: "Literal['auto', 'top_to_surface', 'surface_to_top'] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
+    r"""Interpolate data from CF parametric full levels to pressure levels.
+
+    Counterpart of :func:`interpolate_hybrid_to_pressure_levels` for the CF (Appendix D)
+    parametric vertical coordinates: the data is interpolated from the pressure of the levels it
+    sits on, evaluated with the formula of the coordinate at its full levels, and only from the
+    midpoints of the layer interfaces when the coordinate does not define its terms there.
+
+    Parameters
+    ----------
+    data : array-like | xarray.DataArray | FieldList
+        Data to be interpolated, on the parametric full levels. The axis, dimension or fields
+        corresponding to the vertical coordinate are defined by ``vertical_dim``. For array-like
+        input the vertical coordinate is described by ``terms``, which is required. For xarray
+        input ``data`` carries the parametric CF vertical coordinate; for FieldList input the
+        level definition is read from the GRIB metadata of the fields (see
+        :func:`pressure_on_parametric_levels` for the supported level types). A contiguous
+        subset of the levels of the coordinate, including the bottom-most one, is allowed.
+    target_p : array-like | xarray.DataArray | FieldList | Field
+        Target pressure levels (Pa): a number, a list or a 1D array, or a multidimensional
+        array/DataArray/FieldList whose vertical axis/dimension/fields hold the targets.
+    standard_name : str, optional
+        CF standard_name of the vertical coordinate. Required with array-like input, and used
+        with the other input types only to select or override the coordinate of the data.
+    terms : mapping | xarray object | ParametricCoordinate | FieldList | Field | number, optional
+        The vertical coordinate the data sits on. Required for array-like input: a mapping of CF
+        formula term names to values or a ``ParametricCoordinate``. With an xarray object it
+        overrides the coordinate carried by ``data``, term by term (pass a Dataset to get its
+        layer interfaces); with FieldList input the ``ps`` term is the surface pressure,
+        required when it is not one of the fields of ``data``.
+    half_terms : mapping, optional
+        Level-dependent terms at the half levels (the layer interfaces).
+    alpha_top : {"ifs", "arpege"}, default="ifs"
+        Option to initialise alpha at the top of the model atmosphere. Only used when the call
+        is delegated to :func:`interpolate_hybrid_to_pressure_levels`.
+    interpolation : {"linear", "log", "nearest"}, default="linear"
+        Interpolation mode in pressure: linear, linear in log-pressure or nearest level.
+    aux_bottom_data : array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Auxiliary data for interpolation to pressures between the bottom parametric full-level
+        and ``aux_bottom_p``. See the concrete implementations for details.
+    aux_bottom_p : array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Pressures (Pa) of ``aux_bottom_data``.
+    aux_top_data : array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Auxiliary data for interpolation to pressures above the top parametric full-level and
+        below ``aux_top_p``.
+    aux_top_p : array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Pressures (Pa) of ``aux_top_data``.
+    half_levels : {"bounds", "midpoint"}, default="bounds"
+        Behaviour when the interfaces are needed and the data does not define them. See
+        :func:`pressure_on_parametric_levels`.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``data``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in
+          ``data``, in a multidimensional ``target_p`` and in the output (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in the input and the output
+          (default: the one of the CF coordinate).
+        - FieldList: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
+    units : mapping, optional
+        Only for array-like input. Units of the dimensional terms: term name -> unit string.
+        See :func:`pressure_on_parametric_levels`.
+    level_order : {"auto", "top_to_surface", "surface_to_top"}, optional
+        Only for array-like input. Order of the level-dependent terms and of ``data``; "auto"
+        (default) infers it from the values.
+
+    Returns
+    -------
+    array-like | xarray.DataArray | FieldList
+        Data interpolated to the target pressure levels. Values outside the pressure range of
+        the levels are set to NaN, unless they are covered by the ``aux_*`` arguments. The type
+        of height of the results is the one of the input. See the concrete implementations for
+        details.
+
+    Raises
+    ------
+    ValueError
+        For the errors of :func:`pressure_on_parametric_levels` (unsupported or missing
+        coordinate, unknown or missing terms, incompatible units, missing interfaces), for the
+        height-based coordinates (which have no pressure: use
+        :func:`interpolate_parametric_to_height_levels`) and for the GRIB
+        "generalVerticalLayer" levels.
+
+    See Also
+    --------
+    interpolate_hybrid_to_pressure_levels
+    interpolate_parametric_to_height_levels
+    pressure_on_parametric_levels
+    interpolate_monotonic
+
+
+    Notes
+    -----
+    The formulas of the supported CF coordinates are listed in
+    :func:`pressure_on_parametric_levels`. A coordinate of the form :math:`p = A + B p_s` whose
+    input has half-level terms only, or whose full-level terms are the midpoints of the
+    half-level ones, is delegated to :func:`interpolate_hybrid_to_pressure_levels`: the results
+    are then identical to the hybrid definition.
+
+
+    Implementations
+    ---------------
+    :func:`interpolate_parametric_to_pressure_levels` calls one of the following
+    implementations depending on the type of the ``data`` argument:
+
+    - :py:meth:`earthkit.meteo.vertical.array.interpolate_parametric_to_pressure_levels` for
+      array-like input
+    - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_parametric_to_pressure_levels` for
+      xarray.DataArray
+    - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_parametric_to_pressure_levels`
+      for FieldList
+
+    The function returns an object of the same type as the ``data`` argument.
+
+
+    Examples
+    --------
+    >>> from earthkit.meteo.vertical import interpolate_parametric_to_pressure_levels
+    >>> interpolate_parametric_to_pressure_levels(
+    ...     [280.0, 260.0],
+    ...     [70000.0],
+    ...     standard_name="atmosphere_sigma_coordinate",
+    ...     terms={"sigma": [0.2, 0.7], "ps": 1e5},
+    ... )
+    array([260.])
+
+    >>> import xarray as xr
+    >>> ds = xr.open_dataset("parametric_hybrid_ap_137.nc", decode_coords="all")
+    >>> res = interpolate_parametric_to_pressure_levels(ds.t, [85000.0, 50000.0])
+    """
+    _check_array_terms("interpolate_parametric_to_pressure_levels", data, terms)
+
+    _kwargs = dict(
+        standard_name=standard_name,
+        terms=terms,
+        half_terms=half_terms,
+        alpha_top=alpha_top,
+        interpolation=interpolation,
+        aux_bottom_data=aux_bottom_data,
+        aux_bottom_p=aux_bottom_p,
+        aux_top_data=aux_top_data,
+        aux_top_p=aux_top_p,
+        half_levels=half_levels,
+    )
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys, units=units, level_order=level_order)
+
+    if _is_array_input(data):
+        from earthkit.meteo.vertical import array
+
+        return array.interpolate_parametric_to_pressure_levels(data, target_p, **_kwargs)
+
+    return dispatch(interpolate_parametric_to_pressure_levels, match="data", xarray=True, fieldlist=True, array=True)(
+        data, target_p, **_kwargs
+    )
+
+
+@overload
+def interpolate_parametric_to_height_levels(
+    data: "ArrayLike",
+    target_h: "ArrayLike",
+    standard_name: str | None = None,
+    terms: "Mapping[str, ArrayLike] | None" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    t: "ArrayLike | None" = None,
+    q: "ArrayLike | None" = None,
+    zs: "ArrayLike | float | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "ArrayLike | None" = None,
+    aux_bottom_h: "ArrayLike | None" = None,
+    aux_top_data: "ArrayLike | None" = None,
+    aux_top_h: "ArrayLike | None" = None,
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "int | None" = None,
+    units: "Mapping[str, str] | None" = None,
+    level_order: "Literal['auto', 'top_to_surface', 'surface_to_top'] | None" = None,
+) -> "ArrayLike": ...
+
+
+@overload
+def interpolate_parametric_to_height_levels(
+    data: "xarray.DataArray",
+    target_h: "ArrayLike | xarray.DataArray",
+    standard_name: str | None = None,
+    terms: "Any" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    t: "xarray.DataArray | None" = None,
+    q: "xarray.DataArray | None" = None,
+    zs: "xarray.DataArray | float | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "xarray.DataArray | float | None" = None,
+    aux_bottom_h: "xarray.DataArray | float | None" = None,
+    aux_top_data: "xarray.DataArray | float | None" = None,
+    aux_top_h: "xarray.DataArray | float | None" = None,
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def interpolate_parametric_to_height_levels(
+    data: "FieldList",
+    target_h: "ArrayLike | FieldList | Field",
+    standard_name: str | None = None,
+    terms: "Mapping[str, Any] | None" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    t: "FieldList | None" = None,
+    q: "FieldList | None" = None,
+    zs: "FieldList | Field | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "float | FieldList | Field | None" = None,
+    aux_bottom_h: "float | FieldList | Field | None" = None,
+    aux_top_data: "float | FieldList | Field | None" = None,
+    aux_top_h: "float | FieldList | Field | None" = None,
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    column_keys: "list[str] | None" = None,
+) -> "FieldList": ...
+
+
+def interpolate_parametric_to_height_levels(
+    data: "ArrayLike | xarray.DataArray | FieldList",
+    target_h: "ArrayLike | xarray.DataArray | FieldList | Field",
+    standard_name: str | None = None,
+    terms: Any = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    t: "ArrayLike | xarray.DataArray | FieldList | None" = None,
+    q: "ArrayLike | xarray.DataArray | FieldList | None" = None,
+    zs: "ArrayLike | xarray.DataArray | FieldList | Field | float | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
+    h_reference: Literal["ground", "sea"] = "ground",
+    interpolation: Literal["linear", "log", "nearest"] = "linear",
+    aux_bottom_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_bottom_h: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_top_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    aux_top_h: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+    units: "Mapping[str, str] | None" = None,
+    level_order: "Literal['auto', 'top_to_surface', 'surface_to_top'] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
+    r"""Interpolate data from CF parametric full levels to height levels.
+
+    Counterpart of :func:`interpolate_hybrid_to_height_levels` for the CF (Appendix D)
+    parametric vertical coordinates. For a height-based coordinate the height of the levels
+    comes from the formula of the coordinate; for a pressure-based one it comes from the
+    hydrostatic integration of :func:`height_on_parametric_levels`, which needs ``t``, ``q``
+    and ``zs``.
+
+    Parameters
+    ----------
+    data : array-like | xarray.DataArray | FieldList
+        Data to be interpolated, on the parametric full levels. See
+        :func:`interpolate_parametric_to_pressure_levels`: the vertical coordinate is carried by
+        ``data`` for xarray and FieldList input and must be given in ``terms`` for array-like
+        input.
+    target_h : array-like | xarray.DataArray | FieldList | Field
+        Target height levels (m), of type ``h_type`` and with respect to ``h_reference``. Unlike
+        the target of :func:`interpolate_parametric_to_pressure_levels` it cannot be omitted.
+    standard_name : str, optional
+        CF standard_name of the vertical coordinate. Required with array-like input.
+    terms : mapping | xarray object | ParametricCoordinate | FieldList | Field | number, optional
+        The vertical coordinate the data sits on, as in
+        :func:`interpolate_parametric_to_pressure_levels`. For FieldList input the ``hhl`` term
+        is the list of interface heights of the "generalVerticalLayer" (ICON) levels and
+        ``orog`` the orography of the "hybridHeight" ones.
+    half_terms : mapping, optional
+        Level-dependent terms at the half levels (the layer interfaces).
+    t : array-like | xarray.DataArray | FieldList | None, optional
+        Temperature (K) on the same levels as ``data``. Required for a pressure-based
+        coordinate.
+    q : array-like | xarray.DataArray | FieldList | None, optional
+        Specific humidity (kg/kg) on the same levels as ``t``. Required for a pressure-based
+        coordinate.
+    zs : array-like | xarray.DataArray | FieldList | Field | float | None, optional
+        Surface geopotential (m2/s2). See :func:`height_on_parametric_levels`.
+    alpha_top : {"ifs", "arpege"}, default="ifs"
+        Option to initialise alpha at the top of the model atmosphere, for the pressure-based
+        coordinates.
+    h_type : {"geometric", "geopotential"}, default="geometric"
+        Type of height of ``target_h`` and of the levels of ``data``.
+    h_reference : {"ground", "sea"}, default="ground"
+        Reference level of the heights.
+    interpolation : {"linear", "log", "nearest"}, default="linear"
+        Interpolation mode in pressure, for the pressure-based coordinates; in height for the
+        height-based ones.
+    aux_bottom_data : array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Auxiliary data for interpolation to heights between the bottom parametric full-level and
+        ``aux_bottom_h``. See the concrete implementations for details.
+    aux_bottom_h : array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Heights (m) of ``aux_bottom_data``.
+    aux_top_data : array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Auxiliary data for interpolation to heights above the top parametric full-level and
+        below ``aux_top_h``.
+    aux_top_h : array-like | xarray.DataArray | float | FieldList | Field | None, optional
+        Heights (m) of ``aux_top_data``.
+    half_levels : {"bounds", "midpoint"}, default="bounds"
+        Behaviour when the interfaces are needed and the data does not define them. See
+        :func:`pressure_on_parametric_levels`.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification, as in
+        :func:`interpolate_parametric_to_pressure_levels`.
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys identifying a vertical column. See
+        :func:`pressure_on_parametric_levels`.
+    units : mapping, optional
+        Only for array-like input. Units of the dimensional terms: term name -> unit string. See
+        :func:`pressure_on_parametric_levels`.
+    level_order : {"auto", "top_to_surface", "surface_to_top"}, optional
+        Only for array-like input. Order of the level-dependent terms and of ``data``.
+
+    Returns
+    -------
+    array-like | xarray.DataArray | FieldList
+        Data interpolated to the target height levels. Values outside the height range of the
+        levels are set to NaN, unless they are covered by the ``aux_*`` arguments. See the
+        concrete implementations for details.
+
+    Raises
+    ------
+    ValueError
+        For the errors of :func:`height_on_parametric_levels` (unsupported or missing
+        coordinate, unknown or missing terms, missing interfaces, missing ``t``, ``q`` or
+        ``zs``).
+
+    See Also
+    --------
+    interpolate_hybrid_to_height_levels
+    interpolate_parametric_to_pressure_levels
+    height_on_parametric_levels
+    interpolate_monotonic
+
+
+    Implementations
+    ---------------
+    :func:`interpolate_parametric_to_height_levels` calls one of the following implementations
+    depending on the type of the ``data`` argument:
+
+    - :py:meth:`earthkit.meteo.vertical.array.interpolate_parametric_to_height_levels` for
+      array-like input
+    - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_parametric_to_height_levels` for
+      xarray.DataArray
+    - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_parametric_to_height_levels` for
+      FieldList
+
+    The function returns an object of the same type as the ``data`` argument.
+
+
+    Examples
+    --------
+    The height of a CF hybrid height coordinate, interpolated to the heights of the levels:
+
+    >>> from earthkit.meteo.vertical import interpolate_parametric_to_height_levels
+    >>> interpolate_parametric_to_height_levels(
+    ...     [280.0, 260.0],
+    ...     [950.0, 500.0],
+    ...     standard_name="atmosphere_hybrid_height_coordinate",
+    ...     terms={"a": [1000.0, 500.0], "b": [0.5, 1.0], "orog": 100.0},
+    ... )
+    array([280., 260.])
+
+    >>> import xarray as xr
+    >>> ds = xr.open_dataset("parametric_hybrid_height.nc", decode_coords="all")
+    >>> res = interpolate_parametric_to_height_levels(ds.theta, [1000.0, 5000.0])
+    """
+    _check_array_terms("interpolate_parametric_to_height_levels", data, terms)
+
+    _kwargs = dict(
+        standard_name=standard_name,
+        terms=terms,
+        half_terms=half_terms,
+        t=t,
+        q=q,
+        zs=zs,
+        alpha_top=alpha_top,
+        h_type=h_type,
+        h_reference=h_reference,
+        interpolation=interpolation,
+        aux_bottom_data=aux_bottom_data,
+        aux_bottom_h=aux_bottom_h,
+        aux_top_data=aux_top_data,
+        aux_top_h=aux_top_h,
+        half_levels=half_levels,
+    )
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys, units=units, level_order=level_order)
+
+    if _is_array_input(data):
+        from earthkit.meteo.vertical import array
+
+        return array.interpolate_parametric_to_height_levels(data, target_h, **_kwargs)
+
+    return dispatch(interpolate_parametric_to_height_levels, match="data", xarray=True, fieldlist=True, array=True)(
+        data, target_h, **_kwargs
+    )
+
+
+@overload
+def relative_geopotential_thickness_on_parametric_levels(
+    t: "ArrayLike",
+    q: "ArrayLike",
+    standard_name: str | None = None,
+    terms: "Mapping[str, ArrayLike] | None" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "int | None" = None,
+    units: "Mapping[str, str] | None" = None,
+    level_order: "Literal['auto', 'top_to_surface', 'surface_to_top'] | None" = None,
+) -> "ArrayLike": ...
+
+
+@overload
+def relative_geopotential_thickness_on_parametric_levels(
+    t: "xarray.DataArray",
+    q: "xarray.DataArray",
+    standard_name: str | None = None,
+    terms: "Any" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def relative_geopotential_thickness_on_parametric_levels(
+    t: "FieldList",
+    q: "FieldList",
+    standard_name: str | None = None,
+    terms: "Mapping[str, Any] | None" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    column_keys: "list[str] | None" = None,
+) -> "FieldList": ...
+
+
+def relative_geopotential_thickness_on_parametric_levels(
+    t: "ArrayLike | xarray.DataArray | FieldList",
+    q: "ArrayLike | xarray.DataArray | FieldList",
+    standard_name: str | None = None,
+    terms: Any = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+    units: "Mapping[str, str] | None" = None,
+    level_order: "Literal['auto', 'top_to_surface', 'surface_to_top'] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
+    r"""Compute the geopotential thickness between the surface and CF parametric full levels.
+
+    Counterpart of :func:`relative_geopotential_thickness_on_hybrid_levels` for the CF
+    (Appendix D) pressure-based parametric vertical coordinates: the thickness is integrated
+    hydrostatically between the layer interfaces of the coordinate.
+
+    Parameters
+    ----------
+    t : array-like | xarray.DataArray | FieldList
+        Temperature (K) on the parametric full levels. The axis, dimension or fields
+        corresponding to the vertical coordinate are defined by ``vertical_dim``. For array-like
+        input the vertical coordinate is described by ``terms``, which is required; for a
+        FieldList ``t`` can also hold the surface pressure ("sp" or "lnsp") field(s). For xarray
+        input ``t`` carries the parametric CF vertical coordinate; pass a Dataset as ``terms``
+        when it does not define the layer interfaces (a DataArray never does).
+    q : array-like | xarray.DataArray | FieldList
+        Specific humidity (kg/kg) on the parametric full levels. Must have the same shape, level
+        range and order as ``t``.
+    standard_name : str, optional
+        CF standard_name of the vertical coordinate. Required with array-like input.
+    terms : mapping | xarray object | ParametricCoordinate | FieldList | Field | number, optional
+        The vertical coordinate ``t`` sits on, as in :func:`interpolate_parametric_to_pressure_levels`.
+        The surface pressure ``ps`` is required by the pressure-based coordinates: for FieldList
+        input a Field or FieldList with one field per column (or a single one for all the
+        columns) or a number, unless ``t`` holds it.
+    half_terms : mapping, optional
+        Level-dependent terms at the half levels (the layer interfaces): they define the layers
+        of the integration.
+    alpha_top : {"ifs", "arpege"}, default="ifs"
+        Option to initialise alpha at the top of the model atmosphere. Only used when the call
+        is delegated to :func:`relative_geopotential_thickness_on_hybrid_levels`.
+    half_levels : {"bounds", "midpoint"}, default="bounds"
+        Behaviour when the interfaces are needed and the data does not define them. See
+        :func:`pressure_on_parametric_levels`.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification. The accepted form depends on the type of ``t``:
+
+        - array-like: the number of the axis corresponding to the vertical coordinate in ``t``,
+          ``q`` and the output (default: 0).
+        - xarray.DataArray: the name of the vertical dimension in the inputs and the output
+          (default: the one of the CF coordinate).
+        - FieldList: this keyword argument is not supported.
+
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`)
+        identifying a vertical column: fields with equal values for these keys form a column.
+        Vertical keys are not allowed. When None (default) the automatic identity (all the
+        non-vertical metadata) is used. It is not supported for array-like and
+        xarray.DataArray input.
+    units : mapping, optional
+        Only for array-like input. Units of the dimensional terms: term name -> unit string. See
+        :func:`pressure_on_parametric_levels`.
+    level_order : {"auto", "top_to_surface", "surface_to_top"}, optional
+        Only for array-like input. Order of the level-dependent terms and of ``t``/``q``.
+
+    Returns
+    -------
+    array-like | xarray.DataArray | FieldList
+        Geopotential thickness (m2/s2) between the surface and the parametric full levels. The
+        vertical coordinate is at ``vertical_dim`` for array-like and xarray.DataArray input.
+        See the concrete implementations for details.
+
+    Raises
+    ------
+    ValueError
+        For the errors of :func:`pressure_on_parametric_levels` (unsupported or missing
+        coordinate, unknown or missing terms, incompatible units, missing interfaces) and for
+        the height-based coordinates, which have no pressure to integrate over.
+
+    See Also
+    --------
+    relative_geopotential_thickness_on_hybrid_levels
+    geopotential_on_parametric_levels
+    pressure_on_parametric_levels
+
+
+    Notes
+    -----
+    The formulas of the supported CF coordinates are listed in
+    :func:`pressure_on_parametric_levels`. A coordinate of the form :math:`p = A + B p_s` whose
+    input has half-level terms only, or whose full-level terms are the midpoints of the
+    half-level ones, is delegated to :func:`relative_geopotential_thickness_on_hybrid_levels`:
+    the results are then identical to the hybrid definition.
+
+
+    Implementations
+    ---------------
+    :func:`relative_geopotential_thickness_on_parametric_levels` calls one of the following
+    implementations depending on the type of the ``t`` argument:
+
+    - :py:meth:`earthkit.meteo.vertical.array.relative_geopotential_thickness_on_parametric_levels`
+      for array-like input
+    - :py:meth:`earthkit.meteo.vertical.xarray.relative_geopotential_thickness_on_parametric_levels`
+      for xarray.DataArray
+    - :py:meth:`earthkit.meteo.vertical.fieldlist.relative_geopotential_thickness_on_parametric_levels`
+      for FieldList
+
+    The function returns an object of the same type as the ``t`` argument.
+
+
+    Examples
+    --------
+    >>> from earthkit.meteo.vertical import relative_geopotential_thickness_on_parametric_levels
+    >>> relative_geopotential_thickness_on_parametric_levels(
+    ...     [280.0, 260.0],
+    ...     [1e-3, 5e-4],
+    ...     standard_name="atmosphere_sigma_coordinate",
+    ...     terms={"sigma": [0.2, 0.7], "ps": 1e5},
+    ...     half_terms={"sigma": [0.0, 0.5, 1.0]},
+    ... )
+    array([125442.31835263,  27816.42465558])
+
+    >>> import xarray as xr
+    >>> ds = xr.open_dataset("parametric_hybrid_ap_137.nc", decode_coords="all")
+    >>> res = relative_geopotential_thickness_on_parametric_levels(ds.t, ds.q, terms=ds)
+    """
+    _check_array_terms("relative_geopotential_thickness_on_parametric_levels", t, terms)
+
+    _kwargs = dict(
+        standard_name=standard_name,
+        terms=terms,
+        half_terms=half_terms,
+        alpha_top=alpha_top,
+        half_levels=half_levels,
+    )
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys, units=units, level_order=level_order)
+
+    if _is_array_input(t):
+        from earthkit.meteo.vertical import array
+
+        return array.relative_geopotential_thickness_on_parametric_levels(t, q, **_kwargs)
+
+    return dispatch(
+        relative_geopotential_thickness_on_parametric_levels,
+        match="t",
+        xarray=True,
+        fieldlist=True,
+        array=True,
+    )(t, q, **_kwargs)
+
+
+@overload
+def geopotential_on_parametric_levels(
+    t: "ArrayLike",
+    q: "ArrayLike",
+    zs: "ArrayLike | float",
+    standard_name: str | None = None,
+    terms: "Mapping[str, ArrayLike] | None" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "int | None" = None,
+    units: "Mapping[str, str] | None" = None,
+    level_order: "Literal['auto', 'top_to_surface', 'surface_to_top'] | None" = None,
+) -> "ArrayLike": ...
+
+
+@overload
+def geopotential_on_parametric_levels(
+    t: "xarray.DataArray",
+    q: "xarray.DataArray",
+    zs: "xarray.DataArray | float",
+    standard_name: str | None = None,
+    terms: "Any" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "str | None" = None,
+) -> "xarray.DataArray": ...
+
+
+@overload
+def geopotential_on_parametric_levels(
+    t: "FieldList",
+    q: "FieldList",
+    zs: "FieldList | Field | None" = None,
+    standard_name: str | None = None,
+    terms: "Mapping[str, Any] | None" = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    column_keys: "list[str] | None" = None,
+) -> "FieldList": ...
+
+
+def geopotential_on_parametric_levels(
+    t: "ArrayLike | xarray.DataArray | FieldList",
+    q: "ArrayLike | xarray.DataArray | FieldList",
+    zs: "ArrayLike | xarray.DataArray | FieldList | Field | float | None",
+    standard_name: str | None = None,
+    terms: Any = None,
+    half_terms: "Mapping[str, ArrayLike] | None" = None,
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    half_levels: Literal["bounds", "midpoint"] = "bounds",
+    vertical_dim: "int | str | None" = None,
+    column_keys: "list[str] | None" = None,
+    units: "Mapping[str, str] | None" = None,
+    level_order: "Literal['auto', 'top_to_surface', 'surface_to_top'] | None" = None,
+) -> "ArrayLike | xarray.DataArray | FieldList":
+    r"""Compute the geopotential on CF parametric vertical levels.
+
+    Counterpart of :func:`geopotential_on_hybrid_levels` for the CF (Appendix D) pressure-based
+    parametric vertical coordinates: the geopotential of a level is the relative geopotential
+    thickness of :func:`relative_geopotential_thickness_on_parametric_levels` plus the surface
+    geopotential.
+
+    Parameters
+    ----------
+    t : array-like | xarray.DataArray | FieldList
+        Temperature (K) on the parametric full levels. See
+        :func:`relative_geopotential_thickness_on_parametric_levels`: for a FieldList it can
+        also hold the surface pressure and the surface geopotential fields.
+    q : array-like | xarray.DataArray | FieldList
+        Specific humidity (kg/kg) on the parametric full levels. Must have the same shape, level
+        range and order as ``t``.
+    zs : array-like | xarray.DataArray | FieldList | Field | float | None
+        Surface geopotential (m2/s2). Required for array-like and xarray.DataArray input. With
+        FieldList input it can be None, which uses the surface "z" field found in ``t``.
+    standard_name : str, optional
+        CF standard_name of the vertical coordinate. Required with array-like input.
+    terms : mapping | xarray object | ParametricCoordinate | FieldList | Field | number, optional
+        The vertical coordinate ``t`` sits on, as in
+        :func:`relative_geopotential_thickness_on_parametric_levels`.
+    half_terms : mapping, optional
+        Level-dependent terms at the half levels (the layer interfaces).
+    alpha_top : {"ifs", "arpege"}, default="ifs"
+        Option to initialise alpha at the top of the model atmosphere.
+    half_levels : {"bounds", "midpoint"}, default="bounds"
+        Behaviour when the interfaces are needed and the data does not define them. See
+        :func:`pressure_on_parametric_levels`.
+    vertical_dim : int | str | None, optional
+        Vertical dimension specification, as in
+        :func:`relative_geopotential_thickness_on_parametric_levels`.
+    column_keys : list of str | None, optional
+        Only for FieldList input. Metadata keys identifying a vertical column. See
+        :func:`pressure_on_parametric_levels`.
+    units : mapping, optional
+        Only for array-like input. Units of the dimensional terms: term name -> unit string. See
+        :func:`pressure_on_parametric_levels`.
+    level_order : {"auto", "top_to_surface", "surface_to_top"}, optional
+        Only for array-like input. Order of the level-dependent terms and of ``t``/``q``.
+
+    Returns
+    -------
+    array-like | xarray.DataArray | FieldList
+        Geopotential (m2/s2) on the parametric full levels. See the concrete implementations for
+        details.
+
+    Raises
+    ------
+    ValueError
+        For the errors of :func:`relative_geopotential_thickness_on_parametric_levels`, and for
+        the height-based and the "generalVerticalLayer" coordinates.
+
+    See Also
+    --------
+    geopotential_on_hybrid_levels
+    relative_geopotential_thickness_on_parametric_levels
+    pressure_on_parametric_levels
+
+
+    Implementations
+    ---------------
+    :func:`geopotential_on_parametric_levels` calls one of the following implementations
+    depending on the type of the ``t`` argument:
+
+    - :py:meth:`earthkit.meteo.vertical.array.geopotential_on_parametric_levels` for array-like
+      input
+    - :py:meth:`earthkit.meteo.vertical.xarray.geopotential_on_parametric_levels` for
+      xarray.DataArray
+    - :py:meth:`earthkit.meteo.vertical.fieldlist.geopotential_on_parametric_levels` for
+      FieldList
+
+    The function returns an object of the same type as the ``t`` argument.
+
+
+    Examples
+    --------
+    >>> from earthkit.meteo.vertical import geopotential_on_parametric_levels
+    >>> geopotential_on_parametric_levels(
+    ...     [280.0, 260.0],
+    ...     [1e-3, 5e-4],
+    ...     100.0,
+    ...     standard_name="atmosphere_sigma_coordinate",
+    ...     terms={"sigma": [0.2, 0.7], "ps": 1e5},
+    ...     half_terms={"sigma": [0.0, 0.5, 1.0]},
+    ... )
+    array([125542.31835263,  27916.42465558])
+
+    >>> import xarray as xr
+    >>> ds = xr.open_dataset("parametric_hybrid_ap_137.nc", decode_coords="all")
+    >>> res = geopotential_on_parametric_levels(ds.t, ds.q, ds.zs, terms=ds)
+    """
+    _check_array_terms("geopotential_on_parametric_levels", t, terms)
+
+    _kwargs = dict(
+        standard_name=standard_name,
+        terms=terms,
+        half_terms=half_terms,
+        alpha_top=alpha_top,
+        half_levels=half_levels,
+    )
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys, units=units, level_order=level_order)
+
+    if _is_array_input(t):
+        from earthkit.meteo.vertical import array
+
+        return array.geopotential_on_parametric_levels(t, q, zs, **_kwargs)
+
+    return dispatch(geopotential_on_parametric_levels, match="t", xarray=True, fieldlist=True, array=True)(
+        t, q, zs, **_kwargs
     )
 
 

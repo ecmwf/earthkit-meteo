@@ -1103,3 +1103,71 @@ def test_exported(name):
     from earthkit.meteo.vertical.xarray import hybrid
 
     assert getattr(_xr(), name) is getattr(hybrid, name)
+
+
+# -----------------------------------------------------------------------------
+# CF auto-read of the coefficients from parametric vertical coordinates
+# -----------------------------------------------------------------------------
+
+
+def _cf():
+    from earthkit.meteo.vertical.xarray import _cf
+
+    return _cf
+
+
+def _open_cf(name):
+    import xarray as xr
+
+    from earthkit.meteo.utils import testing
+
+    return xr.open_dataset(testing.get_test_data(f"{name}.nc", "test-data"), decode_coords="all")
+
+
+@pytest.mark.parametrize("name", ["parametric_hybrid_ap_137", "parametric_hybrid_a_p0"])
+def test_pressure_on_hybrid_levels_cf_carrier(name):
+    """A Dataset passed as "sp" carries the surface pressure and the A/B coefficients."""
+    import xarray as xr
+
+    ds = _open_cf(name)
+    res = _xr().pressure_on_hybrid_levels(ds, None, None)
+    cf = _cf().hybrid_coefficients(ds)
+    ref = _xr().pressure_on_hybrid_levels(_cf().surface_pressure(ds), cf.A, cf.B)
+    xr.testing.assert_allclose(res, ref)
+
+
+def test_pressure_on_hybrid_levels_carrier_explicit_priority():
+    """Coefficients passed explicitly are not overwritten by the ones of the Dataset."""
+    import xarray as xr
+
+    ds = _open_cf("parametric_sigma")
+    cf = _cf().hybrid_coefficients(ds)
+    res = _xr().pressure_on_hybrid_levels(ds, cf.A, cf.B)
+    ref = _xr().pressure_on_hybrid_levels(_cf().surface_pressure(ds), cf.A, cf.B)
+    xr.testing.assert_allclose(res, ref)
+
+
+@pytest.mark.parametrize("func", ["thickness", "geopotential", "height"])
+def test_cf_dataarray_without_half_levels(func):
+    """A DataArray carries no half levels: the read raises, pointing to the parametric functions."""
+    ds = _open_cf("parametric_sigma")
+    t = ds.t
+    q = ds.t * 1e-3
+    fns = _xr()
+    with pytest.raises(ValueError, match="only defines its terms at the full levels") as info:
+        if func == "thickness":
+            fns.relative_geopotential_thickness_on_hybrid_levels(t, q, ds.ps, None, None)
+        elif func == "geopotential":
+            fns.geopotential_on_hybrid_levels(t, q, 0.0, ds.ps, None, None)
+        else:
+            fns.height_on_hybrid_levels(t, q, 0.0, ds.ps, None, None)
+    assert "pressure_on_parametric_levels" in str(info.value)
+    assert "height_on_parametric_levels" in str(info.value)
+
+
+def test_cf_non_hybrid_coordinate_names_parametric_functions():
+    """A sleve coordinate is not of the form p = A + B * ps: the error names the parametric functions."""
+    ds = _open_cf("parametric_sleve")
+    with pytest.raises(ValueError, match="p = A \\+ B \\* ps") as info:
+        _xr().height_on_hybrid_levels(ds.t, ds.t, 0.0, 1e5, None, None)
+    assert "height_on_parametric_levels" in str(info.value)

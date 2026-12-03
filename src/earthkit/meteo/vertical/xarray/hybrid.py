@@ -29,6 +29,7 @@ from earthkit.utils.parameters import PARAMS
 from earthkit.meteo.utils.decorators import xarray_ufunc
 
 from .. import array
+from . import _cf
 from ._wrap import Arg, apply_vertical, check_vertical_dim, profile_arg, single_level_args, temporary_dim
 
 __all__ = [
@@ -90,6 +91,39 @@ def _coefficients(A: Any, B: Any) -> tuple[np.ndarray, np.ndarray]:
     if out[0].size < 2:
         raise ValueError(f'"A" and "B" must have at least two half-levels. Found {out[0].size}.')
     return out[0], out[1]
+
+
+def _cf_coefficients(obj: Any, vertical_dim: str, A: Any, B: Any) -> tuple[Any, Any, str]:
+    """Read the half-level A and B coefficients of a CF coordinate, and fix the vertical dimension.
+
+    ``obj`` is the profile the function computes on (``t`` or ``data``): when it carries a
+    parametric CF vertical coordinate whose hybrid coefficients can be read, the ones which
+    were not passed are taken from it. Explicitly passed coefficients take priority, and
+    nothing is read when both are given. ``vertical_dim`` is replaced by the name of the
+    vertical dimension of the CF coordinate when it is not a dimension of ``obj``.
+    """
+    A, B, vertical_dim, _ = _cf.auto_coefficients(obj, A, B, vertical_dim=vertical_dim)
+    return A, B, vertical_dim
+
+
+def _cf_carrier(ds: xr.Dataset, A: Any, B: Any) -> tuple[Any, Any, Any]:
+    """Surface pressure and half-level coefficients read from a Dataset passed as "sp".
+
+    An :class:`xarray.Dataset` given in place of ``sp`` is a carrier of the CF metadata of a
+    parametric vertical coordinate: the surface pressure comes from its ``ps`` formula term
+    and the half-level ``A`` and ``B`` coefficients from the bounds of its coordinate.
+    Explicitly passed coefficients take priority.
+    """
+    A, B, _ = _cf_coefficients(ds, None, A, B)
+    if A is None or B is None:
+        _coefficients(A, B)  # there was no CF coordinate to read from: the standard error
+    sp = _cf.surface_pressure(ds)
+    if sp is None:
+        raise ValueError(
+            '"sp" must be a number or an xarray.DataArray, or an xarray.Dataset carrying a parametric '
+            "CF vertical coordinate with a surface pressure term (ps): no surface pressure was found."
+        )
+    return sp, A, B
 
 
 def _check_alpha_top(alpha_top: str) -> None:
@@ -187,15 +221,21 @@ def pressure_on_hybrid_levels(
     ----------
     sp : xarray.DataArray or float
         Surface pressure (Pa). It must not have the dimensions ``vertical_dim`` and
-        ``f"{vertical_dim}_half"``.
+        ``f"{vertical_dim}_half"``. An :class:`xarray.Dataset` is also accepted, as a
+        carrier of the CF metadata of a parametric vertical coordinate: the surface
+        pressure is then the ``ps`` formula term of the coordinate and the A and B
+        coefficients, when passed as None, are read from it (see
+        :mod:`earthkit.meteo.vertical.xarray._cf`).
     A : list, numpy.ndarray or xarray.DataArray
         A-coefficients defining the hybrid levels: a 1D array with the values of all the
         half-levels in ascending order with respect to the model level number (from the top of
         the atmosphere toward the surface). If the total number of (full) model levels is
-        :math:`NLEV`, ``A`` must contain :math:`NLEV+1` values. Required.
+        :math:`NLEV`, ``A`` must contain :math:`NLEV+1` values. Required, unless they can be
+        read from the CF metadata of a Dataset passed as ``sp``. Explicitly passed
+        coefficients always take priority over the ones of the data.
     B : list, numpy.ndarray or xarray.DataArray
         B-coefficients defining the hybrid levels, with the same size and order as ``A``.
-        Required.
+        Required, unless read from the CF metadata of a Dataset passed as ``sp``.
     levels : array-like, optional
         The hybrid levels to return: a contiguous range of level numbers in either ascending or
         descending order. Model level numbering starts at 1 at the top of the atmosphere. If
@@ -238,6 +278,9 @@ def pressure_on_hybrid_levels(
     earthkit.meteo.vertical.array.pressure_on_hybrid_levels
     relative_geopotential_thickness_on_hybrid_levels
     """
+    if isinstance(sp, xr.Dataset):
+        sp, A, B = _cf_carrier(sp, A, B)
+
     if not isinstance(sp, xr.DataArray):
         if np.ndim(sp) != 0 or isinstance(sp, (str, bytes)):
             raise TypeError(f'"sp" must be a number or an xarray.DataArray. Found {type(sp)}.')
@@ -413,9 +456,15 @@ def relative_geopotential_thickness_on_hybrid_levels(
         are dimensions of ``t``, which is broadcast over the data.
     A : list, numpy.ndarray or xarray.DataArray
         A-coefficients defining the hybrid levels: a 1D array with the values of all the
-        half-levels in ascending order with respect to the model level number. Required.
+        half-levels in ascending order with respect to the model level number. Required,
+        unless they can be read from the CF metadata of ``t``: a parametric vertical
+        coordinate which does not define its half levels (an xarray.DataArray opened with
+        ``decode_coords="all"`` never does) raises a ValueError pointing to
+        :func:`pressure_on_parametric_levels` and :func:`height_on_parametric_levels`.
+        Explicitly passed coefficients always take priority over the ones of the data.
     B : list, numpy.ndarray or xarray.DataArray
-        B-coefficients defining the hybrid levels, with the same size and order as ``A``. Required.
+        B-coefficients defining the hybrid levels, with the same size and order as ``A``.
+        Required, unless read from the CF metadata of ``t``.
     alpha_top : {"ifs", "arpege"}
         Initialisation of the alpha parameter on the top of the model atmosphere, see
         :func:`pressure_on_hybrid_levels`.
@@ -435,6 +484,7 @@ def relative_geopotential_thickness_on_hybrid_levels(
     pressure_on_hybrid_levels
     relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta
     """
+    A, B, vertical_dim = _cf_coefficients(t, vertical_dim, A, B)
     check_vertical_dim(t, vertical_dim)
     _check_alpha_top(alpha_top)
     A, B = _coefficients(A, B)
@@ -486,9 +536,15 @@ def geopotential_on_hybrid_levels(
         Surface pressure (Pa). Same requirements as ``zs``.
     A : list, numpy.ndarray or xarray.DataArray
         A-coefficients defining the hybrid levels: a 1D array with the values of all the
-        half-levels in ascending order with respect to the model level number. Required.
+        half-levels in ascending order with respect to the model level number. Required,
+        unless they can be read from the CF metadata of ``t``: a parametric vertical
+        coordinate which does not define its half levels (an xarray.DataArray opened with
+        ``decode_coords="all"`` never does) raises a ValueError pointing to
+        :func:`pressure_on_parametric_levels` and :func:`height_on_parametric_levels`.
+        Explicitly passed coefficients always take priority over the ones of the data.
     B : list, numpy.ndarray or xarray.DataArray
-        B-coefficients defining the hybrid levels, with the same size and order as ``A``. Required.
+        B-coefficients defining the hybrid levels, with the same size and order as ``A``.
+        Required, unless read from the CF metadata of ``t``.
     alpha_top : {"ifs", "arpege"}
         Initialisation of the alpha parameter on the top of the model atmosphere, see
         :func:`pressure_on_hybrid_levels`.
@@ -508,6 +564,7 @@ def geopotential_on_hybrid_levels(
     pressure_on_hybrid_levels
     relative_geopotential_thickness_on_hybrid_levels
     """
+    A, B, vertical_dim = _cf_coefficients(t, vertical_dim, A, B)
     check_vertical_dim(t, vertical_dim)
     _check_alpha_top(alpha_top)
     A, B = _coefficients(A, B)
@@ -563,9 +620,15 @@ def height_on_hybrid_levels(
         are dimensions of ``t``.
     A : list, numpy.ndarray or xarray.DataArray
         A-coefficients defining the hybrid levels: a 1D array with the values of all the
-        half-levels in ascending order with respect to the model level number. Required.
+        half-levels in ascending order with respect to the model level number. Required,
+        unless they can be read from the CF metadata of ``t``: a parametric vertical
+        coordinate which does not define its half levels (an xarray.DataArray opened with
+        ``decode_coords="all"`` never does) raises a ValueError pointing to
+        :func:`pressure_on_parametric_levels` and :func:`height_on_parametric_levels`.
+        Explicitly passed coefficients always take priority over the ones of the data.
     B : list, numpy.ndarray or xarray.DataArray
-        B-coefficients defining the hybrid levels, with the same size and order as ``A``. Required.
+        B-coefficients defining the hybrid levels, with the same size and order as ``A``.
+        Required, unless read from the CF metadata of ``t``.
     alpha_top : {"ifs", "arpege"}
         Initialisation of the alpha parameter on the top of the model atmosphere, see
         :func:`pressure_on_hybrid_levels`.
@@ -597,6 +660,7 @@ def height_on_hybrid_levels(
             f"Unknown {h_type=} or {h_reference=}. Use 'geometric' or 'geopotential' for h_type "
             "and 'ground' or 'sea' for h_reference."
         )
+    A, B, vertical_dim = _cf_coefficients(t, vertical_dim, A, B)
     check_vertical_dim(t, vertical_dim)
     _check_alpha_top(alpha_top)
     A, B = _coefficients(A, B)
