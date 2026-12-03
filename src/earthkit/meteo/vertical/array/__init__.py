@@ -14,4 +14,5 @@ Vertical computation functions operating on numpy arrays.
 from .hybrid import *  # noqa
 from .integral import *  # noqa
 from .interpolation import *  # noqa
+from .parametric import *  # noqa
 from .vertical import *  # noqa

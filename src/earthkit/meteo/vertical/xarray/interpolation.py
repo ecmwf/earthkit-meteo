@@ -11,6 +11,7 @@ except ImportError as e:
 
 from .. import array
 from ..array.interpolation import _PRESSURE_UNITS, _THETA_UNITS
+from . import _cf
 from ._wrap import Arg, apply_vertical, check_vertical_dim, levels_arg, profile_arg, single_level_args, temporary_dim
 
 __all__ = [
@@ -375,10 +376,18 @@ def interpolate_sleve_to_theta_levels(
     )
 
 
+def _no_coefficients_error() -> ValueError:
+    return ValueError(
+        '"A" and "B" must be provided: they are not read from the data, unless it has a parametric CF '
+        'vertical coordinate. See the "pressure_on_parametric_levels" and "height_on_parametric_levels" '
+        "functions for parametric coordinates."
+    )
+
+
 def _hybrid_coefficients(data: xr.DataArray, vertical_dim: str, A, B) -> tuple[np.ndarray, np.ndarray]:
     """Return the hybrid coefficients ``A`` and ``B`` as 1D arrays after checking them against ``data``."""
     if A is None or B is None:
-        raise ValueError('"A" and "B" must be provided: they are not read from the data.')
+        raise _no_coefficients_error()
     A = np.asarray(A)
     B = np.asarray(B)
     if A.ndim != 1 or B.ndim != 1:
@@ -392,6 +401,66 @@ def _hybrid_coefficients(data: xr.DataArray, vertical_dim: str, A, B) -> tuple[n
             f"{nlev} hybrid full-levels."
         )
     return A, B
+
+
+def _full_level_coefficients(data: xr.DataArray, vertical_dim: str, A, B) -> tuple[np.ndarray, np.ndarray]:
+    """Return the coefficients at the full levels, subset to the levels of ``data``.
+
+    ``A`` and ``B`` are the hybrid coefficients of the CF formula evaluated at the full
+    levels of the coordinate. As in :func:`_hybrid_coefficients`, ``data`` may hold a
+    contiguous range of levels including the bottom-most one, which is matched with the
+    last ones of the coordinate.
+    """
+    if A is None or B is None:
+        raise _no_coefficients_error()
+    A = np.asarray(A, dtype=float)
+    B = np.asarray(B, dtype=float)
+    if A.ndim != 1 or B.ndim != 1:
+        raise ValueError(f'"A" and "B" must be 1D. Found shapes {A.shape} and {B.shape}.')
+    if A.shape != B.shape:
+        raise ValueError(f'"A" and "B" must have the same length. Found len(A)={len(A)}, len(B)={len(B)}.')
+    nlev = data.sizes[vertical_dim]
+    if nlev > len(A):
+        raise ValueError(
+            f'"data" has {nlev} levels along "{vertical_dim}", but the CF vertical coordinate only defines '
+            f"{len(A)} full-levels."
+        )
+    return A[-nlev:], B[-nlev:]
+
+
+def _full_levels_block(
+    data,
+    target_p,
+    *,
+    sp,
+    A,
+    B,
+    interpolation,
+    vertical_dim,
+    aux_bottom_data=None,
+    aux_bottom_p=None,
+    aux_top_data=None,
+    aux_top_p=None,
+):
+    """Block function of :func:`interpolate_hybrid_to_pressure_levels` with coefficients at the full levels.
+
+    The pressure the data is interpolated from is ``A + B * sp``, the CF formula of the
+    coordinate evaluated at its full levels, and not the midpoint of the half levels as in
+    :func:`earthkit.meteo.vertical.array.interpolate_hybrid_to_pressure_levels`.
+    """
+    shape = (1,) * (data.ndim - 1) + (len(A),)
+    p = A.reshape(shape) + B.reshape(shape) * np.asarray(sp)[..., None]
+    return array.interpolate_monotonic(
+        data=data,
+        coords=p,
+        target_coords=target_p,
+        interpolation=interpolation,
+        aux_min_level_data=aux_top_data,
+        aux_min_level_coord=aux_top_p,
+        aux_max_level_data=aux_bottom_data,
+        aux_max_level_coord=aux_bottom_p,
+        vertical_dim=vertical_dim,
+    )
 
 
 def _paired_aux(**aux) -> None:
@@ -414,8 +483,8 @@ def interpolate_hybrid_to_pressure_levels(
     data: xr.DataArray,
     target_p: Sequence[float] | xr.DataArray,
     sp: xr.DataArray | float,
-    A: Sequence[float] | np.ndarray | xr.DataArray,
-    B: Sequence[float] | np.ndarray | xr.DataArray,
+    A: Sequence[float] | np.ndarray | xr.DataArray | None,
+    B: Sequence[float] | np.ndarray | xr.DataArray | None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     interpolation: Literal["linear", "log", "nearest"] = "linear",
     aux_bottom_data: xr.DataArray | float | None = None,
@@ -428,6 +497,13 @@ def interpolate_hybrid_to_pressure_levels(
 
     A thin wrapper around :func:`earthkit.meteo.vertical.array.interpolate_hybrid_to_pressure_levels`,
     which does the computation (see there for the details). Dask arrays are computed lazily.
+
+    When ``A`` or ``B`` is None and ``data`` has a parametric CF vertical coordinate, the
+    missing coefficients are read from its metadata (see :mod:`earthkit.meteo.vertical.xarray._cf`).
+    The coordinate must be of the form ``p = A + B * ps`` and have its levels ordered from the
+    top of the atmosphere to the surface. When it only defines its terms at the full levels
+    (a DataArray cannot carry the half-level variables), the interpolation is made from the
+    pressure ``A + B * ps`` at those full levels instead of the hybrid midpoints.
 
     Parameters
     ----------
@@ -444,15 +520,18 @@ def interpolate_hybrid_to_pressure_levels(
     sp : xarray.DataArray or float
         Surface pressure (Pa). A number or a DataArray without ``vertical_dim`` whose dimensions
         are dimensions of ``data``.
-    A : list, numpy.ndarray or xarray.DataArray
-        A-coefficients defining the hybrid levels (1D). Must contain all the half-levels in
-        ascending order with respect to the model level number. Required, since they are
-        not read from the data.
-    B : list, numpy.ndarray or xarray.DataArray
-        B-coefficients defining the hybrid levels (1D). Must have the same size as ``A``.
+    A : list, numpy.ndarray or xarray.DataArray or None
+        A-coefficients defining the hybrid levels (Pa, 1D). Must contain all the half-levels
+        in ascending order with respect to the model level number. Required, unless they can
+        be read from the CF metadata of ``data``. Explicitly passed coefficients always take
+        priority over the ones of the data. Pass None to read it from the data.
+    B : list, numpy.ndarray or xarray.DataArray or None
+        B-coefficients defining the hybrid levels (dimensionless, 1D). Must have the same
+        size as ``A``. Required, unless read from the CF metadata of ``data``.
     alpha_top : {"ifs", "arpege"}, default="ifs"
         Option to initialise the alpha parameters on the top of the model atmosphere. See
-        :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`.
+        :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`. Unused when the
+        coefficients are read at the full levels of the CF coordinate.
     interpolation : {"linear", "log", "nearest"}, default="linear"
         Interpolation mode.
     aux_bottom_data : xarray.DataArray or float, optional
@@ -467,7 +546,8 @@ def interpolate_hybrid_to_pressure_levels(
     aux_top_p : xarray.DataArray or float, optional
         Pressures (Pa) of ``aux_top_data``.
     vertical_dim : str
-        Name of the vertical dimension.
+        Name of the vertical dimension. When it is not a dimension of ``data`` while the CF
+        coordinate read from it has one, the dimension of the coordinate is used.
 
     Returns
     -------
@@ -480,12 +560,17 @@ def interpolate_hybrid_to_pressure_levels(
     Raises
     ------
     ValueError
-        If ``A`` or ``B`` is missing, they are not 1D or of different length, or ``data`` has
-        more levels than they define.
+        If ``A`` or ``B`` is missing and cannot be read from the data, they are not 1D or of
+        different length, or ``data`` has more levels than they define. Also when the CF
+        coordinate of the data cannot be used by the hybrid functions.
 
     """
+    A, B, vertical_dim, full_levels = _cf.auto_coefficients(data, A, B, vertical_dim=vertical_dim, allow_full=True)
     check_vertical_dim(data, vertical_dim)
-    A, B = _hybrid_coefficients(data, vertical_dim, A, B)
+    if full_levels:
+        A, B = _full_level_coefficients(data, vertical_dim, A, B)
+    else:
+        A, B = _hybrid_coefficients(data, vertical_dim, A, B)
     _validate(array.interpolate_monotonic, np.array([2.0, 1.0]), [1.5], interpolation)
     _paired_aux(
         aux_bottom_data=aux_bottom_data, aux_bottom_p=aux_bottom_p, aux_top_data=aux_top_data, aux_top_p=aux_top_p
@@ -503,14 +588,23 @@ def interpolate_hybrid_to_pressure_levels(
         aux_top_p=aux_top_p,
     )
 
+    if full_levels:
+        # the coefficients only define the pressure at the full levels: interpolate from that,
+        # there is no half level to reconstruct the midpoints from
+        block_func = _full_levels_block
+        extra = {}
+    else:
+        block_func = array.interpolate_hybrid_to_pressure_levels
+        extra = {"alpha_top": alpha_top}
+
     return apply_vertical(
-        array.interpolate_hybrid_to_pressure_levels,
+        block_func,
         [Arg("data", data, vertical_dim), target, *singles],
         vertical_dim=vertical_dim,
         out_dim=out_dim,
         out_labels=labels,
         dtype=_float_dtype(data),
-        fixed={"A": A, "B": B, "alpha_top": alpha_top, "interpolation": interpolation, **fixed},
+        fixed={"A": A, "B": B, "interpolation": interpolation, **extra, **fixed},
     )
 
 
@@ -521,8 +615,8 @@ def interpolate_hybrid_to_height_levels(
     q: xr.DataArray,
     zs: xr.DataArray | float | None,
     sp: xr.DataArray | float,
-    A: Sequence[float] | np.ndarray | xr.DataArray,
-    B: Sequence[float] | np.ndarray | xr.DataArray,
+    A: Sequence[float] | np.ndarray | xr.DataArray | None,
+    B: Sequence[float] | np.ndarray | xr.DataArray | None,
     alpha_top: Literal["ifs", "arpege"] = "ifs",
     h_type: Literal["geometric", "geopotential"] = "geometric",
     h_reference: Literal["ground", "sea"] = "ground",
@@ -537,6 +631,11 @@ def interpolate_hybrid_to_height_levels(
 
     A thin wrapper around :func:`earthkit.meteo.vertical.array.interpolate_hybrid_to_height_levels`,
     which does the computation (see there for the details). Dask arrays are computed lazily.
+
+    When ``A`` or ``B`` is None and ``data`` has a parametric CF vertical coordinate, the
+    missing coefficients are read from its metadata, as in
+    :func:`interpolate_hybrid_to_pressure_levels`. Only the half-level coefficients can be
+    used here: the computation needs the pressure at the level interfaces.
 
     Parameters
     ----------
@@ -560,11 +659,13 @@ def interpolate_hybrid_to_height_levels(
         "geopotential" and ``h_reference`` is "ground".
     sp : xarray.DataArray or float
         Surface pressure (Pa). See ``zs``.
-    A : list, numpy.ndarray or xarray.DataArray
-        A-coefficients defining the hybrid levels (1D), required. See
-        :func:`interpolate_hybrid_to_pressure_levels`.
-    B : list, numpy.ndarray or xarray.DataArray
-        B-coefficients defining the hybrid levels (1D), required.
+    A : list, numpy.ndarray or xarray.DataArray or None
+        A-coefficients defining the hybrid levels (Pa, 1D). Required, unless they can be read
+        from the CF metadata of ``data``, see :func:`interpolate_hybrid_to_pressure_levels`.
+        Only the half-level coefficients are read: a coordinate which defines its terms at the
+        full levels alone raises a ValueError.
+    B : list, numpy.ndarray or xarray.DataArray or None
+        B-coefficients defining the hybrid levels (dimensionless, 1D). Same as ``A``.
     alpha_top : {"ifs", "arpege"}, default="ifs"
         Option to initialise the alpha parameters on the top of the model atmosphere. See
         :func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels`.
@@ -598,10 +699,13 @@ def interpolate_hybrid_to_height_levels(
     Raises
     ------
     ValueError
-        If ``A`` or ``B`` is missing, they are not 1D or of different length, or ``data`` has
-        more levels than they define; if ``zs`` is None while it is needed.
+        If ``A`` or ``B`` is missing and cannot be read from the data, they are not 1D or of
+        different length, or ``data`` has more levels than they define; if ``zs`` is None while
+        it is needed. Also when the CF coordinate of the data cannot be used by the hybrid
+        functions.
 
     """
+    A, B, vertical_dim, _ = _cf.auto_coefficients(data, A, B, vertical_dim=vertical_dim)
     check_vertical_dim(data, vertical_dim)
     A, B = _hybrid_coefficients(data, vertical_dim, A, B)
     _check_height(h_type, h_reference)

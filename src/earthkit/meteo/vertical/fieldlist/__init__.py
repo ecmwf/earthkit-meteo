@@ -7,10 +7,9 @@
 # nor does it submit to any jurisdiction.
 #
 
-"""
-Vertical computation functions operating on earthkit.data FieldList objects.
-"""
+"""Vertical computation functions operating on earthkit.data FieldList objects."""
 
 from .integral import *  # noqa
 from .interpolation import *  # noqa
+from .parametric import *  # noqa
 from .vertical import *  # noqa
