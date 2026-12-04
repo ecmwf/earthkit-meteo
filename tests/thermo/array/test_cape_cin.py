@@ -843,7 +843,7 @@ def test_extra_outputs_vertical_axis_minus_1():
     )
     # profile arrays must mirror the caller's shape: (1, nz_pl + 1)
     nz_path = p_pl.shape[0] + 1
-    for attr in ("zh_agl", "t", "q", "tv", "tv_env"):
+    for attr in ("p", "zh_agl", "t", "q", "tv", "tv_env"):
         arr = getattr(extras["parcel_path"], attr)
         assert arr.shape == (1, nz_path), f"parcel_path.{attr}: expected (1, {nz_path}), got {arr.shape}"
 
@@ -882,7 +882,7 @@ def test_extra_outputs_vertical_axis_arbitrary():
         extra_outputs=["parcel_path"],
     )
     # parcel_path includes the surface, so along the vertical axis it has nz_pl + 1 = nz levels
-    for attr in ("zh_agl", "t", "q", "tv", "tv_env"):
+    for attr in ("p", "zh_agl", "t", "q", "tv", "tv_env"):
         arr = getattr(extras["parcel_path"], attr)
         assert arr.shape == (ny, nx, nz), f"parcel_path.{attr}: expected {(ny, nx, nz)}, got {arr.shape}"
     # horizontal outputs are unaffected
@@ -1164,7 +1164,7 @@ def test_cape_cin_1d_profile_extra_outputs():
     assert isinstance(path, ParcelPath)
     nz_path = path.zh_agl.shape[0]
     assert path.zh_agl.ndim == 1
-    for attr in ("t", "q", "tv", "tv_env"):
+    for attr in ("p", "t", "q", "tv", "tv_env"):
         arr = getattr(path, attr)
         assert arr.shape == (nz_path,), f"parcel_path.{attr}: expected ({nz_path},), got {arr.shape}"
 
