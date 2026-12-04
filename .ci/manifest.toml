@@ -16,6 +16,14 @@ python-version-input = "python-version"
 ref = "develop"
 repo = "ecmwf/earthkit-utils"
 
+[[deps]]
+build-type-input = "python-build-type"
+compiler-inputs = []
+package = "earthkit-geo"
+python-version-input = "python-version"
+ref = "develop"
+repo = "ecmwf/earthkit-geo"
+
 [matrix.test]
 triggers = ["upstream-change", "rebuild-request"]
 
