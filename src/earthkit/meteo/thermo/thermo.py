@@ -2758,7 +2758,9 @@ def temperature_on_moist_adiabat(
         Specifies the iteration method along the moist adiabat to find the temperature
         for the given ``p`` pressure. The possible values are as follows:
 
-        * "bisect": a bisection method is used as defined in [Stipanuk1973]_
+        * "bisect": a bisection method is used as defined in [Stipanuk1973]_.
+          The temperature is searched within the 50-420 K range and nan is returned
+          where the solution lies outside this range.
         * "newton": Newtons's method is used as defined by Eq (2.6) in [DaviesJones2008]_.
           For extremely hot and humid conditions (``ept`` > 800 K) depending on
           ``ept_method`` the computation might not be carried out
@@ -2770,6 +2772,12 @@ def temperature_on_moist_adiabat(
     array-like | xarray.DataArray | FieldList | Field
         Temperature on the moist adiabat (K). For values where the computation cannot
         be carried out nan is returned.
+
+        At very low temperatures (e.g. the upper part of the moist adiabats on
+        thermodynamic diagrams) the saturation vapour pressure formula is extrapolated
+        far below its range of validity and becomes negligible (e.g. ~4e-23 Pa at 76 K).
+        The moist adiabat is then numerically the same as the dry adiabat. This is adequate
+        for drawing diagram lines but is not physically meaningful.
 
 
     Implementations
