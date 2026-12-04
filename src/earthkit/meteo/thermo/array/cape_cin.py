@@ -54,12 +54,14 @@ class ParcelOrigin:
 class ParcelPath:
     """Parcel ascent profile and diagnostic levels.
 
-    Profile arrays (``p``, ``zh_agl``, ``t``, ``q``, ``tv``, ``tv_env``) have
+    Profile arrays (``zh_agl``, ``t``, ``p``, ``q``, ``tv``, ``tv_env``) have
     shape ``(n_levels, ...)`` where the levels are the input levels plus the
     surface. They are ordered by ascending pressure, i.e. from the top of the
     profile downwards, with levels below the ground (and missing levels) at the
     end as NaN. All profile arrays share the same ordering, so e.g. ``t`` can be
-    plotted against ``p``.
+    plotted against ``p``. The parcel arrays ``t``, ``q`` and ``tv`` are also
+    NaN at the levels below the parcel origin, which for an elevated origin lie
+    in the middle of the array, so mask them when plotting.
 
     The key diagnostic levels (``lcl``, ``lfc``, ``el``) and the parcel
     ``origin`` have shape ``(...)`` (horizontal dimensions only) so that the
