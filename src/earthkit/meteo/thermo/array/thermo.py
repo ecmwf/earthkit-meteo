@@ -1158,6 +1158,7 @@ class _EptComp:
         # 1e-3 K only selects the clamped values. A nan from the iteration (the
         # saturation vapour pressure is >= p at the probed temperatures, e.g. for
         # p below about 1 hPa) is also recomputed, unless the inputs are nan.
+        # The bisection only runs on the selected values.
         tol = 1e-3
         clamped = (t < self.STIPANUK_START - self.STIPANUK_REACH + tol) | (
             t > self.STIPANUK_START + self.STIPANUK_REACH - tol
@@ -1165,11 +1166,14 @@ class _EptComp:
         bad_t = xp.isnan(t) & ~xp.isnan(xp.broadcast_to(ept, shape)) & ~xp.isnan(xp.broadcast_to(p, shape))
         redo = clamped | bad_t
         if xp.any(redo):
-            t = xp.where(redo, self._t_on_ma_bisect(ept, p, shape, xp), t)
+            ept_b = xp.broadcast_to(ept, shape)
+            p_b = xp.broadcast_to(p, shape)
+            t[redo] = self._t_on_ma_bisect(ept_b[redo], p_b[redo], xp)
 
         return t
 
-    def _t_on_ma_bisect(self, ept, p, shape, xp):
+    def _t_on_ma_bisect(self, ept, p, xp):
+        shape = ept.shape
         lo = xp.full(shape, self.T_MIN_MA, dtype=ept.dtype, device=xp.device(ept))
         hi = xp.full(shape, self.T_MAX_MA, dtype=ept.dtype, device=xp.device(ept))
 
