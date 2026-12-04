@@ -1155,13 +1155,17 @@ class _EptComp:
         # the iteration (e.g. the cold upper part of the moist adiabats) and the
         # result is clamped. Those values are recomputed with a bisection over a
         # wider bracket. The smallest step is about 0.03 K, so a tolerance of
-        # 1e-3 K only selects the clamped values.
+        # 1e-3 K only selects the clamped values. A nan from the iteration (the
+        # saturation vapour pressure is >= p at the probed temperatures, e.g. for
+        # p below about 1 hPa) is also recomputed, unless the inputs are nan.
         tol = 1e-3
         clamped = (t < self.STIPANUK_START - self.STIPANUK_REACH + tol) | (
             t > self.STIPANUK_START + self.STIPANUK_REACH - tol
         )
-        if xp.any(clamped):
-            t = xp.where(clamped, self._t_on_ma_bisect(ept, p, shape, xp), t)
+        bad_t = xp.isnan(t) & ~xp.isnan(xp.broadcast_to(ept, shape)) & ~xp.isnan(xp.broadcast_to(p, shape))
+        redo = clamped | bad_t
+        if xp.any(redo):
+            t = xp.where(redo, self._t_on_ma_bisect(ept, p, shape, xp), t)
 
         return t
 

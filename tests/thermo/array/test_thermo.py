@@ -1010,6 +1010,33 @@ def test_temperature_on_moist_adiabat_bisect_full_range(ept_method, xp, device):
 
 @pytest.mark.parametrize("xp, device", NAMESPACE_DEVICES)
 @pytest.mark.parametrize("ept_method", ["ifs", "bolton35", "bolton39"])
+def test_temperature_on_moist_adiabat_bisect_nan_recovery(ept_method, xp, device):
+    # The Stipanuk pass probes fixed temperatures and gives nan where es(t) >= p.
+    # Those points must be recomputed by the fallback bisection.
+    t_root = xp.asarray([60.0, 320.0], device=device)
+    p = xp.asarray([80.0, 20000.0], device=device)
+    ept = thermo.array.saturation_ept(t_root, p, method=ept_method)
+    t = thermo.array.temperature_on_moist_adiabat(ept, p, ept_method=ept_method, t_method="bisect")
+    assert xp.allclose(t, t_root, rtol=0, atol=1e-3), f"{ept_method=}"
+
+    # nan inputs still give nan
+    ept_nan = xp.where(xp.asarray([True, False], device=device), xp.nan * ept, ept)
+    t = thermo.array.temperature_on_moist_adiabat(ept_nan, p, ept_method=ept_method, t_method="bisect")
+    assert xp.isnan(t[0]) and not xp.isnan(t[1])
+    p_nan = xp.where(xp.asarray([False, True], device=device), xp.nan * p, p)
+    t = thermo.array.temperature_on_moist_adiabat(ept, p_nan, ept_method=ept_method, t_method="bisect")
+    assert not xp.isnan(t[0]) and xp.isnan(t[1])
+
+    # a root outside the 50-420 K bracket still gives nan
+    t_root = xp.asarray([30.0, 450.0], device=device)
+    p = xp.asarray([50000.0, 50000.0], device=device)
+    ept = thermo.array.saturation_ept(t_root, p, method=ept_method)
+    t = thermo.array.temperature_on_moist_adiabat(ept, p, ept_method=ept_method, t_method="bisect")
+    assert xp.all(xp.isnan(t)), f"{ept_method=}"
+
+
+@pytest.mark.parametrize("xp, device", NAMESPACE_DEVICES)
+@pytest.mark.parametrize("ept_method", ["ifs", "bolton35", "bolton39"])
 @pytest.mark.parametrize("t_method", ["bisect", "newton"])
 def test_wet_bulb_temperature(ept_method, t_method, xp, device):
     data = ThermoInputData(xp, device)
