@@ -11,5 +11,7 @@
 Vertical computation functions operating on xarray objects.
 """
 
+from .hybrid import *  # noqa
+from .integral import *  # noqa
 from .interpolation import *  # noqa
 from .vertical import *  # noqa

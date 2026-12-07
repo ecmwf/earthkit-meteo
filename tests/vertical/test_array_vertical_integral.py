@@ -610,3 +610,245 @@ def test_high_level_wrappers_match_array(vertical_dim):
         assert isinstance(res_high, np.ndarray)
         assert res_high.shape == res_array.shape
         np.testing.assert_allclose(res_high, res_array)
+
+
+# ----------------------------------------------------------------------------
+# equivalence with the reference formulas (weights built explicitly)
+# ----------------------------------------------------------------------------
+
+
+def _reference_weights(x, nlev):
+    # x has the vertical axis first and the dimensionality of the data
+    if x.shape[0] == nlev + 1:
+        return np.abs(x[1:] - x[:-1])
+    mid = 0.5 * (x[:-1] + x[1:])
+    left = np.concatenate((x[:1], mid), axis=0)
+    right = np.concatenate((mid, x[-1:]), axis=0)
+    return np.abs(right - left)
+
+
+def _reference_integral(data, x, rho=None, vertical_dim=0, gravity=False):
+    # the trapezoidal/layer sum with the weights built explicitly, vertical axis first
+    data = np.moveaxis(data, vertical_dim, 0)
+
+    def _first(a):
+        a = np.asarray(a)
+        if a.ndim == 1:
+            return a.reshape((-1,) + (1,) * (data.ndim - 1))
+        return np.moveaxis(a, vertical_dim, 0)
+
+    w = _reference_weights(_first(x), data.shape[0])
+    if rho is not None:
+        data = data * _first(rho)
+    res = np.sum(data * w, axis=0)
+    return res / G if gravity else res
+
+
+def _ascending(rng, shape, axis, n, scale=1000.0, offset=50000.0):
+    # random increasing coordinate with ``n`` values along ``axis``; ``shape`` is the
+    # shape of the other dimensions
+    full_shape = list(shape)
+    full_shape.insert(axis, n)
+    return offset + np.cumsum(rng.random(full_shape) * scale + 0.1 * scale, axis=axis)
+
+
+def _random_case(seed, vertical_dim, coord, nlev, interfaces, rho_kind, descending):
+    rng = np.random.default_rng(seed)
+    other = (3, 4)
+    ndim = len(other) + 1
+    axis = vertical_dim % ndim
+    data_shape = list(other)
+    data_shape.insert(axis, nlev)
+    data = rng.random(data_shape) + 0.5
+
+    n = nlev + 1 if interfaces else nlev
+    if coord == "1d":
+        x = _ascending(rng, (), 0, n)
+        if descending:
+            x = x[::-1].copy()
+    else:
+        # "full": data-shaped coordinate; "single": singleton non-vertical dimensions
+        x = _ascending(rng, other if coord == "full" else (1, 1), axis, n)
+        if descending:
+            # the direction differs in every column of the full coordinate
+            flip = rng.random(x.shape) < 0.5 if coord == "full" else np.ones(x.shape, dtype=bool)
+            flip = np.broadcast_to(np.take(flip, [0], axis=axis), x.shape)
+            x = np.where(flip, np.flip(x, axis=axis), x)
+
+    if rho_kind is None:
+        rho = None
+    elif rho_kind == "1d":
+        rho = rng.random(nlev) + 0.5
+    elif rho_kind == "single":
+        shape = [1] * ndim
+        shape[axis] = nlev
+        rho = (rng.random(nlev) + 0.5).reshape(shape)
+    else:
+        rho = rng.random(data_shape) + 0.5
+    return data, x, rho
+
+
+EQUIVALENCE_CASES = [
+    (vertical_dim, coord, nlev, interfaces, rho_kind, descending)
+    for vertical_dim in (0, 1, -1)
+    for coord in ("1d", "full", "single")
+    for nlev in (2, 5)
+    for interfaces in (False, True)
+    for rho_kind in (None, "1d", "single", "full")
+    for descending in (False, True)
+]
+
+
+@pytest.mark.parametrize("vertical_dim,coord,nlev,interfaces,rho_kind,descending", EQUIVALENCE_CASES)
+def test_height_equals_reference(vertical_dim, coord, nlev, interfaces, rho_kind, descending):
+    data, x, rho = _random_case(17, vertical_dim, coord, nlev, interfaces, rho_kind, descending)
+    expected = _reference_integral(data, x, rho, vertical_dim)
+    res = vertical_array.vertical_integral_height(data, x, rho=rho, vertical_dim=vertical_dim)
+    assert res.shape == expected.shape
+    assert res.dtype == expected.dtype
+    np.testing.assert_allclose(res, expected, rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize(
+    "vertical_dim,coord,nlev,interfaces,descending",
+    [c[:4] + c[5:] for c in EQUIVALENCE_CASES if c[4] is None],
+)
+def test_pressure_equals_reference(vertical_dim, coord, nlev, interfaces, descending):
+    data, x, _ = _random_case(23, vertical_dim, coord, nlev, interfaces, None, descending)
+    expected = _reference_integral(data, x, None, vertical_dim, gravity=True)
+    res = vertical_array.vertical_integral_pressure(data, x, vertical_dim=vertical_dim)
+    assert res.shape == expected.shape
+    assert res.dtype == expected.dtype
+    np.testing.assert_allclose(res, expected, rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("vertical_dim", [0, -1])
+def test_equals_reference_1d_data(vertical_dim):
+    # a single column
+    rng = np.random.default_rng(1)
+    data = rng.random(6) + 0.5
+    for x in (np.sort(rng.random(6)) * 1e4, np.sort(rng.random(7)) * 1e4):
+        res = vertical_array.vertical_integral_pressure(data, x, vertical_dim=vertical_dim)
+        expected = _reference_integral(data, x, None, vertical_dim, gravity=True)
+        assert np.shape(res) == ()
+        np.testing.assert_allclose(res, expected, rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("data_dtype", ["float32", "float64", "int32"])
+@pytest.mark.parametrize("coord_dtype", ["float32", "float64", "int16", "int64"])
+@pytest.mark.parametrize("interfaces", [False, True])
+@pytest.mark.parametrize("coord", ["1d", "full"])
+@pytest.mark.parametrize("vertical_dim", [0, 1])
+def test_output_dtype_unchanged(data_dtype, coord_dtype, interfaces, coord, vertical_dim):
+    # the dtype follows the promotion rules of the product of the data and the weights
+    nlev = 4
+    rng = np.random.default_rng(2)
+    shape = (nlev, 3) if vertical_dim == 0 else (3, nlev)
+    data = (rng.random(shape) * 10).astype(data_dtype)
+    n = nlev + 1 if interfaces else nlev
+    x = (np.arange(n) * 100 + 100).astype(coord_dtype)
+    if coord == "full":
+        xshape = (n, 3) if vertical_dim == 0 else (3, n)
+        x = np.broadcast_to(np.moveaxis(x.reshape((n, 1)), 0, vertical_dim), xshape).copy()
+
+    expected = _reference_integral(data, x, None, vertical_dim)
+    res = vertical_array.vertical_integral_height(data, x, vertical_dim=vertical_dim)
+    assert res.dtype == expected.dtype
+    np.testing.assert_allclose(res, expected, rtol=1e-5)
+
+
+def test_out_of_range_vertical_dim():
+    data = np.ones((3, 2))
+    for vertical_dim in (2, -3):
+        with pytest.raises(ValueError):
+            vertical_array.vertical_integral_pressure(data, P, vertical_dim=vertical_dim)
+        with pytest.raises(ValueError):
+            vertical_array.vertical_integral_height(data, Z, vertical_dim=vertical_dim)
+
+
+def test_data_not_modified():
+    data = np.arange(12.0).reshape(3, 4) + 1
+    x = np.array([[1.0], [2.0], [4.0]])
+    rho = np.full((3, 4), 2.0)
+    data0, x0, rho0 = data.copy(), x.copy(), rho.copy()
+    vertical_array.vertical_integral_height(data, x, rho=rho)
+    vertical_array.vertical_integral_pressure(data, x)
+    np.testing.assert_array_equal(data, data0)
+    np.testing.assert_array_equal(x, x0)
+    np.testing.assert_array_equal(rho, rho0)
+
+
+# ----------------------------------------------------------------------------
+# numerical robustness
+# ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize("func", ["pressure", "height"])
+def test_large_offset_coordinate_same_for_all_representations(func, dtype):
+    # the weights come from coordinate differences, not from layer midpoints that are
+    # rounded in float32: w = [4, 8, 4], I = 1 * 4 + 1 * 8 + 10 * 4 = 52
+    data = np.array([[1.0, 1.0], [1.0, 1.0], [10.0, 10.0]], dtype=dtype)
+    x = np.array([1e8, 1e8 + 8, 1e8 + 16], dtype=dtype)
+    expected = np.full(2, 52.0 / G if func == "pressure" else 52.0)
+    rtol = 1e-6 if dtype == "float32" else 1e-12
+
+    fn = getattr(vertical_array, f"vertical_integral_{func}")
+    for coord in (x, x.reshape(3, 1), np.broadcast_to(x[:, None], (3, 2)).copy()):
+        res = fn(data, coord)
+        assert res.dtype == data.dtype
+        np.testing.assert_allclose(res, expected, rtol=rtol)
+
+    # the vertical axis at the end
+    for coord in (x, x.reshape(1, 3), np.broadcast_to(x[None, :], (2, 3)).copy()):
+        res = fn(data.T.copy(), coord, vertical_dim=-1)
+        np.testing.assert_allclose(res, expected, rtol=rtol)
+
+
+def test_rho_applied_before_the_weights():
+    # (data * rho) * w stays representable in float32, data * (rho * w) underflows
+    data = np.full((3, 2), 1e30, dtype="float32")
+    rho = np.full(3, 1e-30, dtype="float32")
+    h = np.array([0.0, 1e-20, 2e-20], dtype="float32")
+    expected = np.full(2, 2e-20)
+
+    rho_full = np.broadcast_to(rho[:, None], (3, 2)).copy()
+    h_full = np.broadcast_to(h[:, None], (3, 2)).copy()
+    for coord in (h, h_full):
+        for r in (rho, rho.reshape(3, 1), rho_full):
+            res = vertical_array.vertical_integral_height(data, coord, rho=r)
+            assert res.dtype == np.float32
+            np.testing.assert_allclose(res, expected, rtol=1e-5)
+
+    # interfaces
+    h_intf = np.array([0.0, 1e-20, 2e-20, 3e-20], dtype="float32")
+    res = vertical_array.vertical_integral_height(data, h_intf, rho=rho)
+    np.testing.assert_allclose(res, np.full(2, 3e-20), rtol=1e-5)
+
+
+@pytest.mark.parametrize("func", ["pressure", "height"])
+@pytest.mark.parametrize("vertical_dim", [0, -1])
+def test_no_overflow_when_result_is_representable(func, vertical_dim):
+    # the factor 0.5 of the trapezoidal weights is applied before the products and sums:
+    # the result is 2e38 but the sum with the unhalved weights [0.5, 1, 0.5] is 4e38, which
+    # overflows float32
+    data = np.full((3, 2), 2e38, dtype="float32")
+    h = np.array([0.0, 0.5, 1.0], dtype="float32")
+    expected = np.full(2, 2e38 / G if func == "pressure" else 2e38)
+    fn = getattr(vertical_array, f"vertical_integral_{func}")
+
+    if vertical_dim == -1:
+        data = data.T.copy()
+        coords = (h, h.reshape(1, 3), np.broadcast_to(h[None, :], data.shape).copy())
+    else:
+        coords = (h, h.reshape(3, 1), np.broadcast_to(h[:, None], data.shape).copy())
+
+    results = []
+    for coord in coords:
+        res = fn(data, coord, vertical_dim=vertical_dim)
+        assert res.dtype == np.float32
+        assert np.all(np.isfinite(res))
+        np.testing.assert_allclose(res, expected, rtol=1e-6)
+        results.append(res)
+    for res in results[1:]:
+        np.testing.assert_array_equal(res, results[0])
