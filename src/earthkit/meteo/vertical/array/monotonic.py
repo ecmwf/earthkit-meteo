@@ -12,6 +12,47 @@ from earthkit.utils.array import array_namespace
 from numpy.typing import ArrayLike
 
 
+def _flip_to_descending(coord, xp):
+    """Return True when the levels of ``coord`` have to be flipped to make them descend.
+
+    ``coord`` already has the vertical axis in the first position. The direction is read
+    from the first column (the first element along the trailing dimensions) that has at
+    least two finite coordinate values, so NaN values at the ends of a column cannot hide
+    the direction of the other columns. When no column has two finite values the end
+    values of the first column are compared instead; this comparison is False when one of
+    them is NaN, leaving the order untouched.
+
+    Only the first column is looked at when it is usable, which is the usual case and
+    costs a few operations on a single level column. Scanning the whole coordinate array
+    is vectorised and happens when the first column cannot give the direction.
+    """
+    nlev = coord.shape[0]
+
+    # the first column: a view, the whole 1D coord when coord is 1D
+    column = coord[(slice(None),) + (0,) * (coord.ndim - 1)]
+    finite = xp.isfinite(column)
+    if int(xp.sum(finite, axis=0)) >= 2:
+        i_first = int(xp.argmax(finite, axis=0))
+        i_last = nlev - 1 - int(xp.argmax(xp.flip(finite, axis=0), axis=0))
+        return bool(column[i_last] > column[i_first])
+
+    if coord.ndim > 1:
+        # the first column has less than two finite values: find the first usable one
+        finite = xp.isfinite(coord)
+        usable = xp.sum(finite, axis=0) >= 2
+        if bool(xp.any(usable)):
+            i_first = xp.expand_dims(xp.argmax(finite, axis=0), axis=0)
+            i_last = xp.expand_dims(nlev - 1 - xp.argmax(xp.flip(finite, axis=0), axis=0), axis=0)
+            ascending = xp.take_along_axis(coord, i_last, axis=0) > xp.take_along_axis(coord, i_first, axis=0)
+            i_col = int(xp.argmax(xp.reshape(usable, (-1,)), axis=0))
+            return bool(xp.reshape(ascending, (-1,))[i_col])
+
+    # no column has at least two finite values
+    first = (0,) * coord.ndim
+    last = (-1,) + (0,) * (coord.ndim - 1)
+    return bool(coord[first] < coord[last])
+
+
 class AuxBottomLayer:
     def __init__(self, aux_data, aux_coord, data, coord, xp):
         aux_data = xp.atleast_1d(aux_data)
@@ -81,12 +122,7 @@ class MonotonicInterpolator:
 
         # Ensure levels are in descending order with respect to the values in the first
         # dimension of coord
-        first = [0] * coord.ndim
-        last = [0] * coord.ndim
-        first = tuple([0] + first[1:])
-        last = tuple([-1] + last[1:])
-
-        if coord[first] < coord[last]:
+        if _flip_to_descending(coord, xp):
             coord = xp.flip(coord, axis=0)
             data = xp.flip(data, axis=0)
 

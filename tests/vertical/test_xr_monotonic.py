@@ -630,3 +630,761 @@ def test_xr_interpolate_to_pressure_aux():
         _array_reference(d, p * 100.0, [50000.0, 110000.0], 1, aux_max_level_data=300.0, aux_max_level_coord=1.2e5),
     )
     assert np.isfinite(result.values).all()
+
+
+# ---------------------------------------------------------------------------------------------
+# The check that the vertical coordinate is monotonic
+# ---------------------------------------------------------------------------------------------
+
+NOT_MONOTONIC = "target data is not monotonic in the vertical dimension"
+
+# the two functions that check their vertical coordinate, and the two modules they come from
+CHECK_NAMES = pytest.mark.parametrize(
+    "name", ["interpolate_monotonic", "interpolate_to_pressure_levels"], ids=["monotonic", "pressure"]
+)
+CHECK_PATHS = pytest.mark.parametrize("path", ["vertical", "vertical.xarray"], ids=["dispatch", "xarray"])
+
+
+def _check_func(name, path):
+    """The function ``name`` of :mod:`earthkit.meteo.vertical` or of its ``xarray`` submodule."""
+    if path == "vertical":
+        import earthkit.meteo.vertical as module
+    else:
+        from earthkit.meteo.vertical import xarray as module
+
+    return getattr(module, name)
+
+
+def _check_columns(coord, data=None, name="t"):
+    """The ``data`` and ``coords`` DataArrays of coordinate ``coord``, with the dimensions ("x", "z").
+
+    ``coord`` is one column or a list of them, along the last axis. ``data`` defaults to the level
+    index times 10; one row of it is used for every column.
+    """
+    import xarray as xr
+
+    coords = np.atleast_2d(np.asarray(coord, dtype=float))
+    if data is None:
+        values = np.tile(np.arange(coords.shape[1]) * 10.0, (coords.shape[0], 1))
+    else:
+        values = np.broadcast_to(np.atleast_2d(np.asarray(data, dtype=float)), coords.shape)
+    return (
+        xr.DataArray(np.array(values), dims=("x", "z"), name=name),
+        xr.DataArray(coords, dims=("x", "z")),
+    )
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_accepts_both_directions(name, path):
+    """An increasing and a decreasing coordinate are both accepted, with the values of each column."""
+    func = _check_func(name, path)
+
+    for coord, expected in (
+        ([1000.0, 900.0, 800.0], [[5.0]]),  # decreasing: 950 is between 1000 and 900
+        ([800.0, 900.0, 1000.0], [[15.0]]),  # increasing
+        ([[1000.0, 900.0, 800.0], [1100.0, 950.0, 890.0]], [[5.0], [10.0]]),  # all decreasing columns
+        ([[800.0, 900.0, 1000.0], [700.0, 950.0, 1200.0]], [[15.0], [10.0]]),  # all increasing columns
+    ):
+        data, coords = _check_columns(coord)
+        np.testing.assert_allclose(func(data, coords, [950.0], vertical_dim="z").values, expected)
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_more_dimensions(name, path):
+    """The block of a data with more dimensions is checked column by column, with the vertical last."""
+    func = _check_func(name, path)
+    data, coords = _check_columns([[1000.0, 900.0, 800.0], [1100.0, 950.0, 890.0]])
+    data, coords = data.expand_dims("level"), coords.expand_dims("level")
+
+    result = func(data, coords, [950.0], vertical_dim="z")
+    assert result.dims == ("level", "x", "z")
+    np.testing.assert_allclose(result.values, [[[5.0], [10.0]]])
+
+    # the same block with one column going the other way
+    other = _check_columns([[1000.0, 900.0, 800.0], [800.0, 900.0, 1000.0]])
+    with pytest.raises(ValueError, match=NOT_MONOTONIC):
+        func(other[0].expand_dims("level"), other[1].expand_dims("level"), [950.0], vertical_dim="z")
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+@pytest.mark.parametrize(
+    "coord",
+    [
+        pytest.param([[1000.0, 900.0, 950.0, 800.0]], id="reversal"),
+        pytest.param([[1000.0, 900.0, 900.0, 800.0]], id="equal_neighbours"),
+        pytest.param([[1000.0, 1000.0]], id="constant"),
+        pytest.param([[1000.0, np.nan, 1000.0]], id="equal_after_nan"),
+        pytest.param([[1000.0, np.nan, 1100.0, 900.0]], id="reversal_after_nan"),
+        pytest.param([[900.0, np.nan, 800.0, 1000.0]], id="reversal_after_nan_upwards"),
+        pytest.param([[np.nan, 1000.0, np.inf, 1100.0, 900.0, np.nan]], id="reversal_between_non_finite"),
+        pytest.param([[1100.0, 1000.0, 900.0], [900.0, 1000.0, 1100.0]], id="mixed_directions"),
+        pytest.param([[np.nan] * 3, [1100.0, 1000.0, 900.0], [900.0, 1000.0, 1100.0]], id="mixed_with_nan_column"),
+        pytest.param(
+            [[np.nan, 1000.0, np.nan], [1100.0, 1000.0, 900.0], [800.0, 900.0, 1000.0]],
+            id="mixed_with_one_finite_value",
+        ),
+    ],
+)
+def test_xr_monotonic_check_raises(name, path, coord):
+    """A column that is not strictly monotonic, or that goes another way than its block, raises."""
+    func = _check_func(name, path)
+    data, coords = _check_columns(coord)
+
+    with pytest.raises(ValueError, match=NOT_MONOTONIC):
+        func(data, coords, [950.0], vertical_dim="z")
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+@pytest.mark.parametrize(
+    "coord,column,expected",
+    [
+        pytest.param([[np.nan] * 3, [800.0, 900.0, 1000.0]], 1, 15.0, id="all_nan_column"),
+        pytest.param([[np.nan, 1000.0, np.nan], [800.0, 900.0, 1000.0]], 1, 15.0, id="one_finite_value"),
+        pytest.param([[np.nan, 900.0, 1000.0], [800.0, 900.0, 1000.0]], 0, 15.0, id="nan_at_the_column_end"),
+        pytest.param([[np.nan, 900.0, 1000.0], [800.0, 900.0, 1000.0]], 1, 15.0, id="clean_column_after_nan_end"),
+        pytest.param([[1100.0, np.inf, 1000.0, 900.0], [1000.0, 950.0, 900.0, 800.0]], 0, 25.0, id="inf_between"),
+        pytest.param([[1100.0, np.inf, 1000.0, 900.0], [1000.0, 950.0, 900.0, 800.0]], 1, 10.0, id="clean_after_inf"),
+    ],
+)
+def test_xr_monotonic_check_ignores_non_finite_values(name, path, coord, column, expected):
+    """A column of less than two finite values passes and the other columns keep their values."""
+    func = _check_func(name, path)
+    data, coords = _check_columns(coord)
+
+    result = func(data, coords, [950.0], vertical_dim="z")
+
+    np.testing.assert_allclose(result.values[column], [expected])
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_nan_end_values_keep_the_direction(name, path):
+    """NaN at the end of the first column does not hide the direction of the other columns."""
+    func = _check_func(name, path)
+    data, coords = _check_columns([[np.nan, 900.0, 1000.0], [800.0, 900.0, 1000.0]], [[0.0, 10.0, 100.0]])
+
+    result = func(data, coords, [950.0], vertical_dim="z")
+
+    np.testing.assert_allclose(result.values, [[55.0], [55.0]])
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_one_level_keeps_the_array_error(name, path):
+    """One level is not a monotonicity error: the array function still asks for at least two."""
+    func = _check_func(name, path)
+    data, coords = _check_columns([[1000.0]])
+
+    with pytest.raises(ValueError, match="At least two levels"):
+        func(data, coords, [950.0], vertical_dim="z")
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_dask_raises_at_compute(name, path):
+    """With dask the check does not compute anything: the error comes when the result is computed."""
+    import dask
+    import dask.array
+
+    func = _check_func(name, path)
+    # the first column goes the wrong way, the second one is monotonic
+    data, coords = _check_columns([[1000.0, 900.0, 950.0, 800.0], [1000.0, 900.0, 850.0, 800.0]])
+
+    calls, get = _scheduler_counter()
+    with dask.config.set(scheduler=get):
+        result = func(data.chunk({"x": 1}), coords.chunk({"x": 1}), [950.0], vertical_dim="z")
+        assert isinstance(result.data, dask.array.Array)
+        assert not calls
+
+    with dask.config.set(scheduler=get):
+        with pytest.raises(ValueError, match=NOT_MONOTONIC):
+            result.compute()
+    assert calls
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+@pytest.mark.parametrize(
+    "coord,expected",
+    [
+        pytest.param([[np.nan, 900.0, 1000.0], [800.0, 900.0, 1000.0]], [[15.0], [15.0]], id="nan_at_the_end"),
+        pytest.param([[np.nan] * 3, [800.0, 900.0, 1000.0]], [[np.nan], [15.0]], id="all_nan"),
+        pytest.param([[np.nan, 1000.0, np.nan], [800.0, 900.0, 1000.0]], [[np.nan], [15.0]], id="one_finite_value"),
+    ],
+)
+def test_xr_monotonic_check_dask_nan_first_column(name, path, coord, expected):
+    """The first dask chunk may have no usable direction: the other chunks still compute correctly."""
+    func = _check_func(name, path)
+    data, coords = _check_columns(coord)
+
+    result = func(data.chunk({"x": 1}), coords.chunk({"x": 1}), [950.0], vertical_dim="z")
+
+    np.testing.assert_allclose(result.compute().values, expected, equal_nan=True)
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_dask_one_direction_per_chunk(name, path):
+    """Chunks are checked on their own: an increasing and a decreasing chunk both compute."""
+    func = _check_func(name, path)
+    coord = [[1100.0, 1000.0, 900.0], [900.0, 1000.0, 1100.0]]
+    data, coords = _check_columns(coord)
+
+    # as one numpy block the two directions are in the same block, which is an error
+    with pytest.raises(ValueError, match=NOT_MONOTONIC):
+        func(data, coords, [950.0], vertical_dim="z")
+
+    result = func(data.chunk({"x": 1}), coords.chunk({"x": 1}), [950.0], vertical_dim="z")
+    np.testing.assert_allclose(result.compute().values, [[15.0], [5.0]])
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+def test_xr_monotonic_check_is_only_in_the_xarray_layer():
+    """The array functions do not check the monotonicity of their coordinate."""
+    import earthkit.meteo.vertical.array as array
+
+    values = np.array([1.0, 2.0, 3.0, 4.0])
+    coord = np.array([1000.0, 900.0, 950.0, 800.0])
+
+    result = array.interpolate_monotonic(values, coord, [950.0])
+
+    np.testing.assert_allclose(result, [1.5])
+
+
+# The scan of the rule over blocks that mix columns with NaN and columns without it, in the two
+# layouts it must keep its verdict for: a C-contiguous block (what _check_columns lays out, and
+# what a dask chunk materialises as) and the F-contiguous view xarray gives when the vertical
+# dimension comes first. The scan copies the point-major block itself, in tiles of columns.
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+@pytest.mark.parametrize("layout", ["vertical last", "vertical first"], ids=["C block", "F block"])
+@pytest.mark.parametrize(
+    "coord,expected",
+    [
+        pytest.param(
+            [[1000.0, 900.0, np.nan, 800.0], [1050.0, 950.0, 900.0, 850.0], [np.nan] * 4],
+            [5.0, 10.0, np.nan],
+            id="nan_and_clean_columns",
+        ),
+        pytest.param(
+            [[1000.0, np.nan, 900.0, 800.0], [1000.0, 1050.0, 900.0, 800.0]],
+            None,
+            id="reversal_in_a_clean_column_next_to_a_nan_one",
+        ),
+        pytest.param(
+            [[1000.0, np.nan, 1050.0, 800.0], [1050.0, 950.0, 900.0, 850.0]],
+            None,
+            id="reversal_in_the_nan_column",
+        ),
+        pytest.param(
+            [[1000.0, np.nan, 900.0, 800.0], [1050.0, 950.0, np.nan, 950.0]],
+            None,
+            id="equal_values_separated_by_nan_in_another_column",
+        ),
+    ],
+)
+def test_xr_monotonic_check_nan_and_clean_columns_of_both_layouts(name, path, layout, coord, expected):
+    """Only some columns contain NaN: the clean ones keep their rule, in either block layout."""
+    func = _check_func(name, path)
+    data, coords = _check_columns(coord)
+    if layout == "vertical first":
+        data, coords = data.transpose("z", "x"), coords.transpose("z", "x")
+
+    if expected is None:
+        with pytest.raises(ValueError, match=NOT_MONOTONIC):
+            func(data, coords, [950.0], vertical_dim="z")
+    else:
+        result = func(data, coords, [950.0], vertical_dim="z")
+        np.testing.assert_allclose(np.ravel(result.values), expected, equal_nan=True)
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+def test_xr_monotonic_check_scanned_block_layouts():
+    """The scan judges the same columns the same way whatever layout and shape the block has."""
+    from earthkit.meteo.vertical.xarray.interpolation import _scanned_monotonic
+
+    def reference(block, direction):
+        """The rule, in Python: every column strictly monotonic in direction over its finite values."""
+        for column in np.atleast_2d(np.asarray(block, dtype=float)):
+            values = column[np.isfinite(column)]
+            diffs = np.diff(values)
+            if len(diffs) and not bool((diffs > 0 if direction > 0 else diffs < 0).all()):
+                return False
+        return True
+
+    block = np.array([
+        [1100.0, 1000.0, np.nan, 900.0],  # decreasing over a NaN in the middle
+        [1050.0, 950.0, 900.0, 850.0],  # clean and decreasing
+        [np.nan] * 4,  # all NaN: monotonic both ways
+        [900.0, np.nan, np.nan, np.nan],  # one finite value: monotonic both ways
+        [1100.0, -np.inf, 1000.0, 900.0],  # decreasing over an -inf the scan must leave out
+    ])
+    layouts = {
+        "C": block,
+        "F": np.asfortranarray(block),
+        "broadcast": np.broadcast_to(block[0], block.shape),
+        "1D": block[0],
+    }
+    for name, view in layouts.items():
+        one_column = np.atleast_2d(view)
+        for direction in (-1, 1):
+            assert _scanned_monotonic(view, np, direction) == reference(one_column, direction), name
+
+    # the same block with one column the other way fails in both directions, in both layouts
+    reversed_block = block.copy()
+    reversed_block[1] = [850.0, 900.0, 950.0, 1050.0]
+    for view in (reversed_block, np.asfortranarray(reversed_block)):
+        for direction in (-1, 1):
+            assert not _scanned_monotonic(view, np, direction)
+
+
+# ---------------------------------------------------------------------------------------------
+# The check of an integer vertical coordinate, which it must judge on its own values
+# ---------------------------------------------------------------------------------------------
+
+# A float64 cannot hold every 64-bit integer: the cast the floating point paths would need makes
+# two consecutive values at and above 2**53 equal. And the differences of integers overflow for the
+# signed data types and wrap around for the unsigned ones. The check compares the neighbours.
+
+_LIMIT = 2**53  # the first float64 that cannot hold every integer below it
+_I64 = np.iinfo(np.int64)
+_U64 = np.iinfo(np.uint64)
+_I32 = np.iinfo(np.int32)
+
+# the values, their data type, whether they are strictly monotonic, and a name
+_INTEGER_CASES = [
+    # the 64-bit values a float64 rounds
+    ([_LIMIT, _LIMIT + 1, _LIMIT + 2], "int64", True, "int64_float_limit_up"),
+    ([_LIMIT + 2, _LIMIT + 1, _LIMIT], "int64", True, "int64_float_limit_down"),
+    ([_LIMIT, _LIMIT, _LIMIT + 1], "int64", False, "int64_float_limit_equal_neighbours"),
+    ([_LIMIT, _LIMIT + 2, _LIMIT + 1], "int64", False, "int64_float_limit_reversal"),
+    # the three values are the same float64, and the first and the last the same int64
+    ([_LIMIT, _LIMIT + 1, _LIMIT], "int64", False, "int64_float_limit_up_then_down"),
+    # 2**53+1 and 2**53-1 are the same float64: as int64 this column strictly decreases
+    ([_LIMIT + 1, _LIMIT, _LIMIT - 1], "int64", True, "int64_float_limit_down_odd"),
+    ([_LIMIT, _LIMIT + 1, _LIMIT + 2], "uint64", True, "uint64_float_limit_up"),
+    ([_LIMIT + 2, _LIMIT + 1, _LIMIT], "uint64", True, "uint64_float_limit_down"),
+    ([_LIMIT, _LIMIT + 1, _LIMIT + 1], "uint64", False, "uint64_float_limit_equal_neighbours"),
+    ([_LIMIT + 2, _LIMIT + 1, _LIMIT + 2], "uint64", False, "uint64_float_limit_reversal"),
+    ([_LIMIT, _LIMIT + 1, _LIMIT + 2, _LIMIT + 2], "uint64", False, "uint64_float_limit_equal_at_the_end"),
+    # the ends of the 64-bit ranges, where a difference overflows or wraps
+    ([_I64.max - 2, _I64.max - 1, _I64.max], "int64", True, "int64_top_up"),
+    ([_I64.max, _I64.max - 1, _I64.max - 2], "int64", True, "int64_top_down"),
+    ([_I64.max - 2, _I64.max, _I64.max - 1], "int64", False, "int64_top_reversal"),
+    ([_I64.min, _I64.min + 1, _I64.min + 2], "int64", True, "int64_bottom_up"),
+    ([_I64.min + 2, _I64.min + 1, _I64.min], "int64", True, "int64_bottom_down"),
+    ([0, 1, 2], "uint64", True, "uint64_bottom_up"),
+    ([2, 1, 0], "uint64", True, "uint64_bottom_down"),
+    ([_U64.max - 2, _U64.max - 1, _U64.max], "uint64", True, "uint64_top_up"),
+    ([_U64.max, _U64.max - 1, _U64.max - 2], "uint64", True, "uint64_top_down"),
+    ([_U64.max, 0, 1], "uint64", False, "uint64_wrap_reversal"),
+    ([1, _U64.max, _U64.max - 1], "uint64", False, "uint64_wrap_up_then_down"),
+    # the other integer data types
+    ([_I32.max - 2, _I32.max - 1, _I32.max], "int32", True, "int32_top_up"),
+    ([_I32.max, _I32.max - 1, _I32.max - 2], "int32", True, "int32_top_down"),
+    ([_I32.min, _I32.min + 1, _I32.min + 2], "int32", True, "int32_bottom_up"),
+    ([_I32.max - 2, _I32.max, _I32.max - 1], "int32", False, "int32_top_reversal"),
+    ([_I32.max - 2, _I32.max - 2, _I32.max - 1], "int32", False, "int32_equal_neighbours"),
+    ([32765, 32766, 32767], "int16", True, "int16_top_up"),
+    ([32767, 32766, 32765], "int16", True, "int16_top_down"),
+    ([65533, 65534, 65535], "uint16", True, "uint16_top_up"),
+    ([250, 251, 252], "uint8", True, "uint8_top_up"),
+    ([255, 254, 253], "uint8", True, "uint8_top_down"),
+    ([125, 126, 127], "int8", True, "int8_top_up"),
+    ([-128, -127, -126], "int8", True, "int8_bottom_up"),
+    ([[1000, 900, 800], [1100, 1000, 900]], "int32", True, "int32_columns_down"),
+    ([[1000, 900, 800], [800, 900, 1000]], "int32", False, "int32_columns_of_opposite_directions"),
+    ([[_LIMIT, _LIMIT + 1, _LIMIT + 2], [_LIMIT + 2, _LIMIT + 1, _LIMIT]], "int64", False, "int64_mixed_at_the_limit"),
+    ([False, True], "bool", True, "bool_up"),
+    ([True, False], "bool", True, "bool_down"),
+    ([True, True], "bool", False, "bool_equal"),
+    ([False, False, True], "bool", False, "bool_equal_then_up"),
+]
+
+
+def _integer_cases(kinds=None, one_column=False):
+    """The integer coordinate cases, as ("values", "dtype", "monotonic"), maybe of some data types only.
+
+    ``one_column`` leaves out the cases of more than one column: a block holds the columns of one
+    dask chunk, so the functions see those columns one at a time and each of them can be monotonic
+    on its own (see :func:`test_xr_monotonic_check_integer_columns_share_their_direction`).
+    """
+    return [
+        pytest.param(values, dtype, monotonic, id=case_id)
+        for values, dtype, monotonic, case_id in _INTEGER_CASES
+        if (kinds is None or dtype in kinds) and not (one_column and np.ndim(values) > 1)
+    ]
+
+
+def _integer_blocks(values, dtype):
+    """The blocks of coordinate ``values`` of data type ``dtype``, by the layout the check tells apart.
+
+    One column on its own, the same columns laid out point after point (C-contiguous) and level
+    after level (F-contiguous), the broadcast of one column over the points (what a coordinate
+    varying only vertically is in a block), and a block that keeps two horizontal dimensions.
+    """
+    columns = np.atleast_2d(np.asarray(values, dtype=dtype))
+    blocks = {
+        "C": columns,
+        "F": np.asfortranarray(columns),
+        "3D": columns.reshape((1,) + columns.shape),
+    }
+    if columns.shape[0] == 1:
+        blocks["1D"] = columns[0]
+        blocks["broadcast"] = np.broadcast_to(columns[0], columns.shape)
+    return blocks
+
+
+def _check_int_columns(coord, dtype):
+    """The ``data`` and ``coords`` DataArrays of the integer coordinate ``coord``, as ("x", "z").
+
+    Like :func:`_check_columns`, but the coordinate keeps its data type: only the data is float.
+    """
+    import xarray as xr
+
+    coords = np.atleast_2d(np.asarray(coord, dtype=dtype))
+    values = np.tile(np.arange(coords.shape[1]) * 10.0, (coords.shape[0], 1))
+    return (
+        xr.DataArray(np.array(values), dims=("x", "z"), name="t"),
+        xr.DataArray(coords, dims=("x", "z")),
+    )
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@pytest.mark.parametrize("layout", ["1D", "C", "F", "broadcast", "3D"])
+@pytest.mark.parametrize("values,dtype,monotonic", _integer_cases())
+def test_xr_monotonic_check_integer_values_decide(values, dtype, monotonic, layout):
+    """An integer or boolean coordinate is checked on its own values, whatever layout the block has."""
+    from earthkit.meteo.vertical.xarray.interpolation import _check_monotonic
+
+    blocks = _integer_blocks(values, dtype)
+    if layout not in blocks:
+        pytest.skip("only one column can be laid out like that")
+
+    if monotonic:
+        _check_monotonic(blocks[layout])
+    else:
+        with pytest.raises(ValueError, match=NOT_MONOTONIC):
+            _check_monotonic(blocks[layout])
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+@pytest.mark.parametrize("values,dtype,monotonic", _integer_cases(("int64", "uint64", "int32"), one_column=True))
+def test_xr_monotonic_check_integer_coordinate(name, path, values, dtype, monotonic):
+    """The functions accept or refuse an integer coordinate on its values, with numpy and with dask.
+
+    Only the monotonicity error is asserted here: the array function computes in float64 and cannot
+    interpolate over integers that big, which has nothing to do with the check. The coordinates of
+    several columns are only checked per block, so they are left to the check itself (see
+    :func:`test_xr_monotonic_check_integer_values_decide`) and to
+    :func:`test_xr_monotonic_check_integer_columns_share_their_direction`.
+    """
+    func = _check_func(name, path)
+    data, coords = _check_int_columns(values, dtype)
+    target = [95000.0]  # a valid pressure, in the range the pressure function asks for
+
+    for chunked in (False, True):
+        block_data, block_coords = (data.chunk({"x": 1}), coords.chunk({"x": 1})) if chunked else (data, coords)
+        with np.errstate(over="ignore", invalid="ignore"):
+            if monotonic:
+                result = func(block_data, block_coords, target, vertical_dim="z")
+                # a block per point with dask: the check has run on every one of them
+                values_out = result.compute() if chunked else result
+                assert values_out.shape == data.shape[:-1] + (1,)
+            else:
+                with pytest.raises(ValueError, match=NOT_MONOTONIC):
+                    result = func(block_data, block_coords, target, vertical_dim="z")
+                    # with dask the call is lazy and the error comes when the result is computed
+                    result.compute()
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_integer_coordinate_of_one_level_axis(name, path):
+    """A 64-bit integer coordinate varying only along the vertical keeps its exact order.
+
+    Such a coordinate is broadcast over the points of the block, which the check collapses back into
+    the one column it is: consecutive 64-bit levels above 2**53 are not the same float64 and must be
+    judged on their own values.
+    """
+    import dask.array
+    import xarray as xr
+
+    func = _check_func(name, path)
+    data = xr.DataArray(np.tile(np.arange(3) * 10.0, (2, 1)), dims=("x", "z"), name="t")
+    levels = np.array([_LIMIT, _LIMIT + 1, _LIMIT + 2], dtype="int64")
+
+    for column in (levels, levels[::-1]):  # one step up or one step down, both are monotonic
+        coords = xr.DataArray(column, dims=("z",))
+        for chunked in (False, True):
+            block_data = data.chunk({"x": 1}) if chunked else data
+            block_coords = coords.chunk({"z": -1}) if chunked else coords
+            result = func(block_data, block_coords, [95000.0], vertical_dim="z")
+            if chunked:
+                assert isinstance(result.data, dask.array.Array)
+                result = result.compute()  # the check runs on every block, so only when computed
+            assert result.shape == (2, 1)
+
+    # the same coordinate with two equal levels still raises
+    coords = xr.DataArray(np.array([_LIMIT, _LIMIT, _LIMIT + 1], dtype="int64"), dims=("z",))
+    with pytest.raises(ValueError, match=NOT_MONOTONIC):
+        func(data, coords, [95000.0], vertical_dim="z")
+
+
+# the pairs (data type, decreasing coordinate of levels 10 apart, a target level in the middle of
+# it) an integer column of that data type interpolates on
+_INTEGER_VALUE_CASES = [
+    ("int64", [1100, 1000, 900, 800], 950.0),
+    ("int32", [1100, 1000, 900, 800], 950.0),
+    ("int16", [1100, 1000, 900, 800], 950.0),
+    ("uint64", [1100, 1000, 900, 800], 950.0),
+    ("uint16", [1100, 1000, 900, 800], 950.0),
+    ("int8", [100, 90, 80, 70], 85.0),
+    ("uint8", [100, 90, 80, 70], 85.0),
+]
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+@pytest.mark.parametrize("dtype,coord,target", _INTEGER_VALUE_CASES)
+def test_xr_monotonic_check_integer_coordinate_keeps_the_values(name, path, dtype, coord, target):
+    """The check does not change what an integer coordinate interpolates to, nor what it is given."""
+    func = _check_func(name, path)
+    data, coords = _check_int_columns([coord], dtype)
+
+    with np.errstate(over="ignore", invalid="ignore"):  # see the note of the test below
+        observed = func(data, coords, [target], vertical_dim="z")
+        unchecked = func(data, coords, [target], vertical_dim="z", check_monotonic=False)
+
+    np.testing.assert_array_equal(observed.values, unchecked.values)
+    assert coords.dtype == np.dtype(dtype)  # the check does not change what it is given
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+@pytest.mark.parametrize("dtype,coord,target", [c for c in _INTEGER_VALUE_CASES if c[0].startswith("int")])
+def test_xr_monotonic_check_signed_integer_coordinate_gives_the_float_values(name, path, dtype, coord, target):
+    """A signed integer coordinate interpolates as the very same coordinate in float64.
+
+    The array function subtracts the neighbouring levels of a column, and the difference of two
+    unsigned ones wraps around: that is the array layer's own doing, which this change leaves alone,
+    so only the signed types are compared with their float64 equivalent.
+    """
+    func = _check_func(name, path)
+    data, coords = _check_int_columns([coord], dtype)
+    _, float_coords = _check_int_columns([coord], float)
+
+    observed = func(data, coords, [target], vertical_dim="z")
+    expected = func(data, float_coords, [target], vertical_dim="z")
+
+    np.testing.assert_allclose(observed.values, expected.values)
+
+
+# two columns, each of them strictly monotonic, the one up and the other one down
+_MIXED_INTEGER_BLOCKS = [
+    pytest.param(
+        [[_LIMIT, _LIMIT + 1, _LIMIT + 2], [_LIMIT + 2, _LIMIT + 1, _LIMIT]], "int64", id="int64_at_the_limit"
+    ),
+    pytest.param([[1000, 900, 800], [800, 900, 1000]], "int32", id="int32_level_like"),
+]
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+@pytest.mark.parametrize("coord,dtype", _MIXED_INTEGER_BLOCKS)
+def test_xr_monotonic_check_integer_columns_share_their_direction(name, path, coord, dtype):
+    """Individually monotonic integer columns going opposite ways raise, as the floating point ones do."""
+    import dask.array
+
+    func = _check_func(name, path)
+    data, coords = _check_int_columns(coord, dtype)
+
+    # with numpy the whole call is one block, which has no direction of its own
+    with pytest.raises(ValueError, match=NOT_MONOTONIC):
+        func(data, coords, [95000.0], vertical_dim="z")
+
+    # with dask each column is a block of its own, so both compute
+    result = func(data.chunk({"x": 1}), coords.chunk({"x": 1}), [95000.0], vertical_dim="z")
+    assert isinstance(result.data, dask.array.Array)
+    with np.errstate(over="ignore", invalid="ignore"):
+        assert result.compute().shape == (2, 1)
+
+
+# ---------------------------------------------------------------------------------------------
+# Turning the monotonicity check off with check_monotonic
+# ---------------------------------------------------------------------------------------------
+
+
+def _untrusted_columns():
+    """The data and the coordinates of two columns, the first one not monotonic, as ("x", "z") inputs."""
+    return _check_columns(
+        [[1000.0, 900.0, 950.0, 800.0], [1000.0, 900.0, 850.0, 800.0]],
+        [[0.0, 10.0, 20.0, 30.0]],
+    )
+
+
+def _spy_on_the_check(monkeypatch):
+    """Record the coordinate blocks the monotonicity check receives, keeping its verdict.
+
+    The block wrapper of :func:`_with_monotonic_check` looks the check up in its module, so the
+    recording shows whether a call runs the check at all.
+    """
+    from earthkit.meteo.vertical.xarray import interpolation
+
+    real = interpolation._check_monotonic
+    calls = []
+
+    def spy(coord):
+        calls.append(np.asarray(coord).shape)
+        real(coord)
+
+    monkeypatch.setattr(interpolation, "_check_monotonic", spy)
+    return calls
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_flag_is_keyword_only(name, path):
+    """The flag is keyword only: True in the xarray functions, unspecified (None) in the public ones."""
+    import inspect
+
+    param = inspect.signature(_check_func(name, path)).parameters["check_monotonic"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is (True if path == "vertical.xarray" else None)
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_off_returns_the_array_values(name, path):
+    """With the flag off a non-monotonic coordinate is interpolated as the array function does."""
+    import earthkit.meteo.vertical.array as array
+
+    func = _check_func(name, path)
+    data, coords = _untrusted_columns()
+
+    with pytest.raises(ValueError, match=NOT_MONOTONIC):
+        func(data, coords, [950.0, 900.0], vertical_dim="z")
+
+    result = func(data, coords, [950.0, 900.0], vertical_dim="z", check_monotonic=False)
+
+    backend = array.interpolate_monotonic if name == "interpolate_monotonic" else array.interpolate_to_pressure_levels
+    expected = backend(np.asarray(data), np.asarray(coords), [950.0, 900.0], vertical_dim=-1)
+    assert result.dims == data.dims
+    np.testing.assert_allclose(result.values, expected, equal_nan=True)
+    assert np.isfinite(result.values).all()
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_off_does_not_call_the_checker(name, path, monkeypatch):
+    """With the flag off the check helper is never called, which is the whole point of the flag."""
+    calls = _spy_on_the_check(monkeypatch)
+    func = _check_func(name, path)
+    data, coords = _untrusted_columns()
+
+    # the default runs the check on every block, and a numpy call is one block
+    with pytest.raises(ValueError, match=NOT_MONOTONIC):
+        func(data, coords, [950.0], vertical_dim="z")
+    assert calls == [(2, 4)]
+
+    calls.clear()
+    result = func(data, coords, [950.0], vertical_dim="z", check_monotonic=False)
+    assert calls == []
+    np.testing.assert_allclose(result.values, [[5.0], [5.0]])
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_off_with_dask(name, path, monkeypatch):
+    """With dask the flag off computes the non-monotonic blocks, and the check never runs."""
+    import dask
+    import dask.array
+
+    calls = _spy_on_the_check(monkeypatch)
+    func = _check_func(name, path)
+    data, coords = _untrusted_columns()
+
+    scheduled, get = _scheduler_counter()
+    with dask.config.set(scheduler=get):
+        result = func(
+            data.chunk({"x": 1}),
+            coords.chunk({"x": 1}),
+            [950.0],
+            vertical_dim="z",
+            check_monotonic=False,
+        )
+        assert isinstance(result.data, dask.array.Array)
+        assert not scheduled
+        computed = result.compute()
+
+    assert scheduled
+    assert calls == []
+    np.testing.assert_allclose(computed.values, [[5.0], [5.0]])
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_off_keeps_the_valid_results(name, path):
+    """For a monotonic coordinate the flag changes nothing but the cost of the check."""
+    import xarray as xr
+
+    func = _check_func(name, path)
+    data, coords = _check_columns(
+        [[1000.0, 900.0, 850.0, 800.0], [1100.0, 950.0, 900.0, 890.0]],
+        [[0.0, 10.0, 20.0, 30.0]],
+    )
+
+    checked = func(data, coords, [950.0, 900.0], vertical_dim="z")
+    unchecked = func(data, coords, [950.0, 900.0], vertical_dim="z", check_monotonic=False)
+
+    xr.testing.assert_identical(checked, unchecked)
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@CHECK_NAMES
+@CHECK_PATHS
+def test_xr_monotonic_check_off_keeps_the_other_errors(name, path):
+    """The flag only turns the monotonicity check off: the other errors are still raised, eagerly."""
+    func = _check_func(name, path)
+    data, coords = _untrusted_columns()
+    one_level = _check_columns([[1000.0]])
+
+    for chunked in (False, True):
+        args = (data, coords)
+        one = one_level
+        if chunked:
+            args = tuple(a.chunk({"x": 1}) for a in args)
+            one = tuple(a.chunk({"x": 1}) for a in one)
+
+        with pytest.raises(ValueError, match="Unknown interpolation"):
+            func(args[0], args[1], [950.0], interpolation="cubic", check_monotonic=False)
+        # the array function is still called, so its own errors stay, with dask at compute time
+        with pytest.raises(ValueError, match="At least two levels"):
+            func(one[0], one[1], [950.0], vertical_dim="z", check_monotonic=False).compute()

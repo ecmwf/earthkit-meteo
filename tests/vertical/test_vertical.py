@@ -108,7 +108,10 @@ N_POSITIONAL = {
 }
 
 # the arguments only forwarded when specified
-OPTIONAL = ("vertical_dim", "coord_type", "column_keys")
+OPTIONAL = ("vertical_dim", "coord_type", "column_keys", "check_monotonic")
+
+# the functions with the check_monotonic flag of the xarray implementation
+CHECK_MONOTONIC = ["interpolate_monotonic", "interpolate_to_pressure_levels"]
 
 NLEV = 4
 NPOINTS = 3
@@ -435,6 +438,28 @@ def test_high_level_array_does_not_support_coord_type(name):
         getattr(vertical_high_level, name)(*args, coord_type="pressure", **kwargs)
 
 
+@pytest.mark.parametrize("name", CHECK_MONOTONIC)
+def test_high_level_check_monotonic_is_keyword_only(name):
+    """The flag is keyword only and unspecified (None) by default in the public functions."""
+    param = inspect.signature(getattr(vertical_high_level, name)).parameters["check_monotonic"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is None
+
+
+@pytest.mark.parametrize("backend", ["array", "fieldlist"])
+@pytest.mark.parametrize("name", CHECK_MONOTONIC)
+def test_high_level_check_monotonic_is_xarray_only(name, backend):
+    """The flag reaches the array and FieldList implementations, which do not know it."""
+    _skip_if_not_installed(backend)
+    args, kwargs = CASES[name](_Form(backend))
+
+    with pytest.raises(TypeError, match="check_monotonic"):
+        getattr(vertical_high_level, name)(*args, check_monotonic=False, **kwargs)
+
+    # the same call without the flag works: it is only made when it is given
+    getattr(vertical_high_level, name)(*args, **kwargs)
+
+
 # -----------------------------------------------------------------------------
 # the arguments passed to the implementations
 # -----------------------------------------------------------------------------
@@ -518,12 +543,37 @@ def test_high_level_vertical_profile_forwarded_arguments(recorder, name, backend
         assert kwargs["coord_type"] is values["coord_type"]
 
 
+@pytest.mark.parametrize("value", [True, False])
+@pytest.mark.parametrize("name", CHECK_MONOTONIC)
+def test_high_level_check_monotonic_is_forwarded_to_xarray(recorder, name, value):
+    """The flag is forwarded to the xarray implementation when given, also as False, else not."""
+    _skip_if_not_installed("xarray")
+    calls = recorder("xarray", name)
+    func = getattr(vertical_high_level, name)
+    n = N_POSITIONAL[name]
+    args = (_first_argument("xarray"),) + tuple(object() for _ in range(n - 1))
+
+    assert func(*args, check_monotonic=value) == "result"
+    ((_, kwargs),) = calls
+    assert kwargs["check_monotonic"] is value
+
+    calls.clear()
+    assert func(*args) == "result"
+    ((_, kwargs),) = calls
+    assert "check_monotonic" not in kwargs
+
+
 def test_high_level_vertical_profile_signatures():
     # the new arguments are added at the end, the theta argument is h
     for name in NAMES:
         # za is the deprecated keyword-only alias of zs
         params = [p for p in inspect.signature(getattr(vertical_high_level, name)).parameters if p != "za"]
-        assert params[-1] == "column_keys", name
+        if name in CHECK_MONOTONIC:
+            # check_monotonic is xarray only, so it follows the column_keys of the FieldList form
+            assert params[-1] == "check_monotonic", name
+            assert params[-2] == "column_keys", name
+        else:
+            assert params[-1] == "column_keys", name
         assert "vertical_dim" in params, name
         assert params.index("vertical_dim") < params.index("column_keys"), name
 
@@ -548,6 +598,7 @@ def test_high_level_vertical_profile_signatures():
         "aux_max_level_data",
         "aux_max_level_coord",
         "column_keys",
+        "check_monotonic",
     ]
 
 
