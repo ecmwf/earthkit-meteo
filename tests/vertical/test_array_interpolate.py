@@ -1287,3 +1287,270 @@ def test_array_interpolate_pressure_to_height_levels_broadcast_z():
     ref = vertical.interpolate_pressure_to_height_levels(t, [1000.0, 5000.0], zfull, zs)
     r = vertical.interpolate_pressure_to_height_levels(t, [1000.0, 5000.0], z1, zs)
     np.testing.assert_allclose(r, ref, rtol=1e-12, atol=0)
+
+
+# ---------------------------------------------------------------------------
+# unsigned integer coordinates and targets
+# ---------------------------------------------------------------------------
+
+_UINT_DTYPES = ["uint8", "uint16", "uint32", "uint64"]
+
+# uint8 must be able to hold all of them
+_UINT_LEVELS = [200, 150, 100, 50]
+_UINT_TARGETS = [250, 200, 175, 150, 120, 100, 75, 50, 25]
+
+
+def _uint_inputs(layout, ascending):
+    """Return (data, coord) float64/int64 numpy arrays with the vertical axis first.
+
+    layout:
+      - "1d_1d": 1D coord and 1D data
+      - "1d_nd": 1D coord and 2D data
+      - "shaped": coord with the same shape as the 2D data
+    """
+    if layout == "shaped":
+        coord = np.array([[200, 210], [150, 160], [100, 110], [50, 60]])
+        data = np.array([[10.0, 12.0], [7.0, 8.0], [4.0, 5.0], [1.0, 2.0]])
+    else:
+        coord = np.array(_UINT_LEVELS)
+        data = np.array([10.0, 7.0, 4.0, 1.0])
+        if layout == "1d_nd":
+            data = np.stack([data, data + 2.0], axis=1)
+    if ascending:
+        coord = coord[::-1]
+        data = data[::-1]
+    return np.asarray(data, dtype=np.float64), np.asarray(coord)
+
+
+@pytest.mark.parametrize("xp, device", NUMPY)
+@pytest.mark.parametrize("mode", ["linear", "log", "nearest"])
+@pytest.mark.parametrize("coord_dtype", _UINT_DTYPES)
+@pytest.mark.parametrize("target_dtype", _UINT_DTYPES)
+@pytest.mark.parametrize("layout", ["1d_1d", "1d_nd", "shaped"])
+@pytest.mark.parametrize("ascending", [False, True])
+def test_array_interpolate_monotonic_unsigned_coord(ascending, layout, coord_dtype, target_dtype, mode, xp, device):
+    """Unsigned int coords and targets give the same values as their float64 versions."""
+    data_np, coord_np = _uint_inputs(layout, ascending)
+    target_np = np.array(_UINT_TARGETS)
+
+    data = xp.asarray(data_np, device=device)
+    coord = xp.asarray(coord_np.astype(coord_dtype), device=device)
+    target = xp.asarray(target_np.astype(target_dtype), device=device)
+
+    r = vertical.interpolate_monotonic(data, coord, target, mode)
+
+    # reference: the same input with the coordinates converted to float64
+    ref = vertical.interpolate_monotonic(data, xp.astype(coord, xp.float64), xp.astype(target, xp.float64), mode)
+
+    assert r.shape == ref.shape
+    assert r.dtype == ref.dtype
+    assert xp.allclose(r, ref, equal_nan=True)
+    # the interior of the profile is interpolated: not everything is nan
+    assert not xp.all(xp.isnan(r))
+
+
+@pytest.mark.parametrize("xp, device", NUMPY)
+@pytest.mark.parametrize("mode", ["linear", "log", "nearest"])
+@pytest.mark.parametrize(
+    "coord_dtype,target_dtype,aux_dtype",
+    [
+        ("uint8", "uint16", "uint32"),
+        ("uint16", "uint32", "uint64"),
+        ("uint32", "uint64", "uint16"),
+    ],
+)
+def test_array_interpolate_monotonic_unsigned_aux(mode, coord_dtype, target_dtype, aux_dtype, xp, device):
+    """The aux min/max layers also work with unsigned int coords."""
+    data = xp.asarray(
+        np.array([[10.0, 12.0], [7.0, 8.0], [4.0, 5.0], [1.0, 2.0]]),
+        device=device,
+    )
+    coord = xp.asarray(np.array(_UINT_LEVELS).astype(coord_dtype), device=device)
+    target = xp.asarray(np.array([250, 230, 200, 175, 120, 100, 50, 30, 24, 15]).astype(target_dtype), device=device)
+    aux = {
+        "aux_max_level_data": xp.asarray(np.array([30.0, 31.0]), device=device),
+        "aux_max_level_coord": xp.asarray(np.array([250, 252]).astype(aux_dtype), device=device),
+        "aux_min_level_data": xp.asarray(np.array([0.5, 0.6]), device=device),
+        "aux_min_level_coord": xp.asarray(np.array([25, 20]).astype(aux_dtype), device=device),
+    }
+
+    r = vertical.interpolate_monotonic(data, coord, target, mode, **aux)
+
+    # reference: the same input with the coordinates converted to float64
+    aux_ref = {k: v for k, v in aux.items() if "coord" not in k}
+    aux_ref.update({
+        "aux_max_level_coord": xp.astype(aux["aux_max_level_coord"], xp.float64),
+        "aux_min_level_coord": xp.astype(aux["aux_min_level_coord"], xp.float64),
+    })
+    ref = vertical.interpolate_monotonic(
+        data, xp.astype(coord, xp.float64), xp.astype(target, xp.float64), mode, **aux_ref
+    )
+
+    assert r.shape == ref.shape
+    assert r.dtype == ref.dtype
+    assert xp.allclose(r, ref, equal_nan=True)
+    # the interpolated and aux layer values are defined
+    assert not xp.all(xp.isnan(r))
+
+
+@pytest.mark.parametrize("xp, device", NUMPY)
+def test_array_interpolate_monotonic_unsigned_data_dtype_kept(xp, device):
+    """The output dtype is still that of the data when the coords are unsigned ints."""
+    data = xp.asarray(np.array([10, 7, 4, 1]).astype("int32"), device=device)
+    coord = xp.asarray(np.array(_UINT_LEVELS).astype("uint16"), device=device)
+    target = xp.asarray(np.array([175, 100]).astype("uint16"), device=device)
+
+    r = vertical.interpolate_monotonic(data, coord, target, "linear")
+    assert r.dtype == data.dtype
+
+    ref = vertical.interpolate_monotonic(data, xp.astype(coord, xp.float64), xp.astype(target, xp.float64), "linear")
+    assert ref.dtype == data.dtype
+    assert xp.allclose(r, ref, equal_nan=True)
+
+
+# the levels used for the isclose boundary checks: the target one step outside the
+# range is still "close" to the end level (rtol * 1000001 = 10.0)
+_BOUNDARY_LEVELS = [1000000, 900000]
+
+
+def _uint_boundary_inputs(layout):
+    """Return (data, coord) float64/int64 numpy arrays for the boundary cases."""
+    coord = np.array(_BOUNDARY_LEVELS)
+    if layout == "shaped":
+        coord = np.stack([coord, coord], axis=1)
+        data = np.array([[10.0, 12.0], [5.0, 6.0]])
+    elif layout == "1d_nd":
+        data = np.array([[10.0, 12.0], [5.0, 6.0]])
+    else:
+        data = np.array([10.0, 5.0])
+    return data, coord
+
+
+@pytest.mark.parametrize("boundary", ["max", "min"])
+@pytest.mark.parametrize("coord_dtype", ["uint32", "uint64"])
+@pytest.mark.parametrize("layout", ["1d_1d", "1d_nd", "shaped"])
+@pytest.mark.parametrize("mode", ["linear", "log"])
+def test_array_interpolate_monotonic_unsigned_isclose_generic_namespace(
+    monkeypatch, mode, layout, coord_dtype, boundary
+):
+    """A target just outside the range returns the end level with the generic isclose too.
+
+    Only numpy is available as a backend, so the generic (non-numpy) implementation of
+    isclose is reached by wrapping the numpy module in UnknownPatchedNamespace and
+    making the interpolator use it. It computes isclose(x, y) as
+    abs(x - y) <= atol + rtol * abs(y), and the subtraction wraps around for unsigned
+    ints, unlike numpy's version which promotes to float.
+    """
+    import array_api_compat
+    from earthkit.utils.array.namespace import UnknownPatchedNamespace
+
+    from earthkit.meteo.vertical.array import monotonic as monotonic_module
+
+    generic = UnknownPatchedNamespace(array_api_compat.numpy)
+    monkeypatch.setattr(monotonic_module, "array_namespace", lambda *args, **kwargs: generic)
+
+    data_np, coord_np = _uint_boundary_inputs(layout)
+    target_np = np.array([1000001] if boundary == "max" else [899999])
+
+    data = generic.asarray(data_np)
+    coord = generic.astype(generic.asarray(coord_np), coord_dtype)
+    target = generic.astype(generic.asarray(target_np), coord_dtype)
+
+    r = vertical.interpolate_monotonic(data, coord, target, mode)
+
+    # reference: the same input with the coordinates converted to float64
+    coord64 = generic.astype(coord, generic.float64)
+    target64 = generic.astype(target, generic.float64)
+    ref = vertical.interpolate_monotonic(data, coord64, target64, mode)
+
+    assert r.shape == ref.shape
+    assert r.dtype == ref.dtype
+    assert generic.all(generic.equal(r, ref))
+
+    # the target is close enough to the end level to get its value instead of nan
+    end = 0 if boundary == "max" else -1
+    assert generic.all(generic.equal(r, data[end]))
+
+
+@pytest.mark.parametrize(
+    "dtype,expected",
+    [
+        ("complex64", "complex64"),
+        ("complex128", "complex128"),
+        ("float32", "float32"),
+        ("float64", "float64"),
+        ("uint8", "float64"),
+        ("uint64", "float64"),
+        ("int16", "float64"),
+        ("bool", "float64"),
+    ],
+)
+def test_array_interpolate_monotonic_as_float_coord_dtype(dtype, expected):
+    """Only integer and bool coords are converted, float and complex dtypes are kept."""
+    from earthkit.meteo.vertical.array.monotonic import _as_float_coord
+
+    x = _NUMPY_NAMESPACE.asarray(np.array([200, 100], dtype=dtype))
+    out = _as_float_coord(_NUMPY_NAMESPACE, x)
+
+    assert str(out.dtype) == expected
+    if expected == dtype:
+        # unchanged, including the imaginary part
+        np.testing.assert_array_equal(np.asarray(out), np.asarray(x))
+
+
+def test_array_interpolate_monotonic_complex_coord_unchanged():
+    """A complex coordinate is not cast to float: no warning and the old values."""
+    import warnings
+
+    data = np.array([10.0, 5.0])
+    coord = np.array([100 + 100j, 50 + 0j])
+    target = np.array([75 + 0j])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        r = vertical.interpolate_monotonic(data, coord, target, "nearest")
+
+    # the ordering of the complex levels (as numpy compares them) picks the 50+0j level
+    np.testing.assert_array_equal(r, np.array([5.0]))
+
+
+@pytest.mark.parametrize("xp, device", NUMPY)
+def test_array_interpolate_monotonic_float32_coord_preserved(xp, device):
+    """A float32 coordinate and target interpolate as before, at float32 input."""
+    data = xp.asarray(np.array([10.0, 7.0, 4.0, 1.0], dtype=np.float32), device=device)
+    coord = xp.asarray(np.array(_UINT_LEVELS, dtype=np.float32), device=device)
+    target = xp.asarray(np.array([175.0, 100.0, 60.0], dtype=np.float32), device=device)
+
+    r = vertical.interpolate_monotonic(data, coord, target, "linear")
+
+    assert r.dtype == data.dtype
+    expected = xp.asarray(np.array([8.5, 4.0, 1.6]), device=device)
+    assert xp.allclose(r, expected, rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("xp, device", NUMPY)
+@pytest.mark.parametrize("mode", ["linear", "nearest"])
+@pytest.mark.parametrize("aux_form", ["scalar", "list"])
+def test_array_interpolate_monotonic_unsigned_scalar_list_aux(mode, aux_form, xp, device):
+    """Scalar or list aux coordinates still work with an unsigned int coord."""
+    data = xp.asarray(np.array([10.0, 7.0, 4.0, 1.0]), device=device)
+    coord = xp.asarray(np.array([2000, 1500, 1000, 500]).astype("uint16"), device=device)
+    target = xp.asarray(np.array([2300, 1750, 1250, 300, 2600, 100]).astype("uint16"), device=device)
+
+    if aux_form == "scalar":
+        aux = {"aux_max_level_data": 30, "aux_max_level_coord": 2500}
+        aux.update({"aux_min_level_data": 0.5, "aux_min_level_coord": 250})
+    else:
+        aux = {"aux_max_level_data": [30.0], "aux_max_level_coord": [2500]}
+        aux.update({"aux_min_level_data": [0.5], "aux_min_level_coord": [250]})
+
+    r = vertical.interpolate_monotonic(data, coord, target, mode, **aux)
+
+    # reference: the same input with the coordinate and the target converted to float64
+    ref = vertical.interpolate_monotonic(data, xp.astype(coord, xp.float64), xp.astype(target, xp.float64), mode, **aux)
+
+    assert r.shape == ref.shape
+    assert r.dtype == ref.dtype
+    assert xp.allclose(r, ref, equal_nan=True)
+    # the aux layers reach the targets outside the coordinate range
+    assert not xp.all(xp.isnan(r))

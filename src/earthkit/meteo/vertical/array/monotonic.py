@@ -12,6 +12,23 @@ from earthkit.utils.array import array_namespace
 from numpy.typing import ArrayLike
 
 
+def _as_float_coord(xp, x):
+    """Return the coordinate array ``x`` with integer and bool values as float64.
+
+    Interpolation does arithmetic on the coordinates and the targets (differences,
+    absolute values, logarithms) and unsigned integer values wrap around in the
+    differences. The generic array namespace also computes isclose(a, b) as
+    abs(a - b) <= atol + rtol * abs(b), where the subtraction wraps around too, unlike
+    numpy's version which promotes to float. Integer and bool coordinates and targets
+    are converted to float64; every other dtype (float, complex) is kept as it is. The
+    data is never converted, only the coordinates may be.
+    """
+    x = xp.asarray(x)
+    if bool(xp.isdtype(x.dtype, ("integral", "bool"))):
+        x = xp.astype(x, xp.float64)
+    return x
+
+
 def _flip_to_descending(coord, xp):
     """Return True when the levels of ``coord`` have to be flipped to make them descend.
 
@@ -110,6 +127,15 @@ class MonotonicInterpolator:
         target_coord = xp.atleast_1d(target_coord)
         coord = xp.atleast_1d(coord)
         data = xp.asarray(data)
+
+        # integer (e.g. unsigned) coordinates and targets would wrap around in the
+        # differences used by _factor() and by the generic implementation of isclose()
+        coord = _as_float_coord(xp, coord)
+        target_coord = _as_float_coord(xp, target_coord)
+        if aux_min_level_coord is not None:
+            aux_min_level_coord = _as_float_coord(xp, aux_min_level_coord)
+        if aux_max_level_coord is not None:
+            aux_max_level_coord = _as_float_coord(xp, aux_max_level_coord)
 
         # move the vertical axis to the first position for easier processing
         if vertical_dim != 0:
