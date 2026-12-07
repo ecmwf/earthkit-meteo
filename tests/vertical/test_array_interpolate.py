@@ -866,6 +866,159 @@ def test_array_interpolate_monotonic_coord_not_broadcastable(xp, device):
         vertical.interpolate_monotonic(data, coord, target)
 
 
+# ---------------------------------------------------------------------------
+# direction of the levels when the first column has NaN end values
+# ---------------------------------------------------------------------------
+
+# The coords below have the vertical axis first. The reviewer's example is the same data
+# in the xarray layout (vertical last): coords = [[nan, 900, 1000], [800, 900, 1000]] and
+# data = [[0, 10, 100], [0, 10, 100]]. The direction used to be read from the end values
+# of the FIRST column only, so the NaN at its top made the clean second column
+# interpolate the wrong way and give 15 instead of 55 at 950.
+
+# "coord, data, mode, target_coord, expected" with the vertical axis first
+_DIRECTION_CASES = [
+    pytest.param(
+        np.array([[np.nan, 800.0], [900.0, 900.0], [1000.0, 1000.0]]),
+        np.array([[0.0, 0.0], [10.0, 10.0], [100.0, 100.0]]),
+        "linear",
+        [950.0, 925.0, 1000.0, 1050.0],
+        np.array([[55.0, 55.0], [32.5, 32.5], [100.0, 100.0], [np.nan, np.nan]]),
+        id="ascending_nan_at_top",
+    ),
+    pytest.param(
+        np.array([[1000.0, 1000.0], [900.0, 900.0], [np.nan, 800.0]]),
+        np.array([[100.0, 100.0], [10.0, 10.0], [0.0, 0.0]]),
+        "linear",
+        [950.0, 925.0, 1000.0, 1050.0],
+        np.array([[55.0, 55.0], [32.5, 32.5], [100.0, 100.0], [np.nan, np.nan]]),
+        id="descending_nan_at_bottom",
+    ),
+    pytest.param(
+        np.array([[800.0, 800.0], [900.0, 900.0], [1000.0, 1000.0]]),
+        np.array([[0.0, 0.0], [10.0, 10.0], [100.0, 100.0]]),
+        "linear",
+        [950.0, 925.0, 1000.0, 1050.0],
+        np.array([[55.0, 55.0], [32.5, 32.5], [100.0, 100.0], [np.nan, np.nan]]),
+        id="increasing",
+    ),
+    pytest.param(
+        np.array([[1000.0, 1000.0], [900.0, 900.0], [800.0, 800.0]]),
+        np.array([[100.0, 100.0], [10.0, 10.0], [0.0, 0.0]]),
+        "linear",
+        [950.0, 925.0, 1000.0, 1050.0],
+        np.array([[55.0, 55.0], [32.5, 32.5], [100.0, 100.0], [np.nan, np.nan]]),
+        id="decreasing",
+    ),
+    pytest.param(
+        # the first column has a single finite value: the direction comes from the next one
+        np.array([[np.nan, 800.0], [np.nan, 900.0], [1000.0, 1000.0]]),
+        np.array([[0.0, 0.0], [10.0, 10.0], [100.0, 100.0]]),
+        "linear",
+        [950.0, 925.0, 1000.0, 1050.0],
+        np.array([[np.nan, 55.0], [np.nan, 32.5], [100.0, 100.0], [np.nan, np.nan]]),
+        id="first_column_unusable",
+    ),
+    pytest.param(
+        np.array([[np.nan, 800.0], [900.0, 900.0], [1000.0, 1000.0]]),
+        np.array([[0.0, 0.0], [10.0, 10.0], [100.0, 100.0]]),
+        "nearest",
+        [925.0, 975.0, 1050.0],
+        np.array([[10.0, 10.0], [100.0, 100.0], [100.0, 100.0]]),
+        id="ascending_nan_at_top_nearest",
+    ),
+]
+
+
+@pytest.mark.parametrize("xp, device", NUMPY)
+@pytest.mark.parametrize("vertical_dim", [0, -1])
+@pytest.mark.parametrize("coord,data,mode,target_coord,expected", _DIRECTION_CASES)
+def test_array_interpolate_monotonic_direction(coord, data, mode, target_coord, expected, vertical_dim, xp, device):
+    """The direction of the levels comes from the first column with two finite values."""
+    coord = xp.asarray(coord, device=device)
+    data = xp.asarray(data, device=device)
+    target_coord = xp.asarray(target_coord, device=device)
+    expected = xp.asarray(expected, device=device)
+
+    r = vertical.interpolate_monotonic(data, coord, target_coord, mode)
+    assert r.shape == expected.shape
+    assert xp.allclose(r, expected, equal_nan=True)
+
+    # the same input with the vertical axis moved to vertical_dim
+    r = vertical.interpolate_monotonic(
+        xp.moveaxis(data, 0, vertical_dim),
+        xp.moveaxis(coord, 0, vertical_dim),
+        target_coord,
+        mode,
+        vertical_dim=vertical_dim,
+    )
+    r = xp.moveaxis(r, vertical_dim, 0)
+    assert r.shape == expected.shape
+    assert xp.allclose(r, expected, equal_nan=True)
+
+
+@pytest.mark.parametrize("xp, device", NUMPY)
+def test_array_interpolate_monotonic_direction_reference(xp, device):
+    """The clean column of the reviewer's example matches np.interp on its own levels."""
+    coord = np.array([[np.nan, 800.0], [900.0, 900.0], [1000.0, 1000.0]])
+    data = np.array([[0.0, 0.0], [10.0, 10.0], [100.0, 100.0]])
+    targets = [950.0, 925.0, 1000.0, 850.0, 1050.0]
+
+    r = np.asarray(vertical.interpolate_monotonic(xp.asarray(data), xp.asarray(coord), xp.asarray(targets)))
+
+    # the second column is 800, 900, 1000 with values 0, 10, 100
+    expected = [np.interp(t, [800.0, 900.0, 1000.0], [0.0, 10.0, 100.0], left=np.nan, right=np.nan) for t in targets]
+    np.testing.assert_allclose(r[:, 1], expected, equal_nan=True)
+
+    # the first column has the same levels above 800, its NaN top level gives NaN below 900
+    np.testing.assert_allclose(r[:, 0], [55.0, 32.5, 100.0, np.nan, np.nan], equal_nan=True)
+
+
+@pytest.mark.parametrize("xp, device", NUMPY)
+@pytest.mark.parametrize("coord_kind", ["1d", "broadcast", "full", "partial"])
+def test_array_interpolate_monotonic_direction_coord_shapes(coord_kind, xp, device):
+    """The new direction rule works for every shape of coord the array code accepts."""
+    levels = np.array([np.nan, 900.0, 1000.0])
+    data = np.stack([np.full((2, 3), v) for v in (0.0, 10.0, 100.0)])  # (3, 2, 3)
+    if coord_kind == "1d":
+        coord = levels
+    elif coord_kind == "broadcast":
+        coord = levels.reshape(3, 1, 1)
+    elif coord_kind == "partial":
+        coord = np.stack([levels] * 3, axis=1)  # (nlev, 3), broadcasts against data
+    else:
+        coord = np.broadcast_to(levels.reshape(3, 1, 1), data.shape)
+
+    r = vertical.interpolate_monotonic(xp.asarray(data), xp.asarray(coord), xp.asarray([950.0]))
+    assert r.shape == (1, 2, 3)
+    assert xp.allclose(r, xp.full((1, 2, 3), 55.0))
+
+
+@pytest.mark.parametrize("xp, device", NUMPY)
+@pytest.mark.parametrize("mode", ["linear", "nearest"])
+def test_array_interpolate_monotonic_direction_fallback(mode, xp, device):
+    """Without two finite values anywhere the first column's end values decide, as before.
+
+    A NaN end value makes the comparison False, so the order is left untouched. These are
+    the results of release 1.3.0/develop and they must not change.
+    """
+    data = xp.asarray([10.0, 20.0, 30.0], device=device)
+    coord = xp.asarray([1000.0, np.nan, np.nan], device=device)
+    r = vertical.interpolate_monotonic(data, coord, xp.asarray([1000.0], device=device), mode)
+    assert xp.allclose(r, xp.asarray([10.0], device=device))
+
+    # all NaN coordinate
+    coord = xp.asarray([np.nan, np.nan, np.nan], device=device)
+    r = vertical.interpolate_monotonic(data, coord, xp.asarray([1000.0], device=device), "nearest")
+    assert xp.allclose(r, xp.asarray([10.0], device=device))
+
+    # 2D coordinate whose every column has a single finite value
+    data = xp.asarray([[10.0, 20.0], [30.0, 40.0], [50.0, 60.0]], device=device)
+    coord = xp.asarray([[1000.0, np.nan], [np.nan, np.nan], [np.nan, 1000.0]], device=device)
+    r = vertical.interpolate_monotonic(data, coord, xp.asarray([1000.0], device=device), "nearest")
+    assert xp.allclose(r, xp.asarray([10.0, 20.0], device=device))
+
+
 # --- vertical_dim and scalar surface fields in the hybrid interpolators ---
 
 

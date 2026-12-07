@@ -25,7 +25,10 @@ Known differences of the array ``interpolate_monotonic`` (and so of
 - ``nearest`` gives the value of the closest end level for targets outside the coordinate range
   (the reference gives nan)
 - ties in ``nearest`` and targets that are exactly at an end level
-- the reference raises ``ValueError`` when the coordinate is not strictly monotonic
+- the reference raises ``ValueError`` when the coordinate is not strictly monotonic. The xarray
+  wrapper raises the same error again (``tests/vertical/test_xr_monotonic.py``), but on a slightly
+  different rule: it ignores the non-finite values of the coordinate, which the reference does not,
+  and it checks the columns of each block of the data instead of the whole array
 """
 
 from __future__ import annotations

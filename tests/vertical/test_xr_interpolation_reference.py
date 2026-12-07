@@ -413,23 +413,23 @@ def test_xr_interpolate_monotonic_end_point_tolerance():
     assert np.isnan(expected.values).all()
 
 
-def test_xr_interpolate_monotonic_not_monotonic_does_not_raise():
-    """The coordinate is not checked to be monotonic (the reference raises)."""
+def test_xr_interpolate_monotonic_not_monotonic_raises():
+    """The xarray wrapper checks the strict monotonicity of the coordinate, as the reference does."""
     da, dc = _profile([1.0, 2.0, 3.0, 4.0], [1000.0, 900.0, 950.0, 800.0])
+    error = "target data is not monotonic in the vertical dimension"
 
-    with pytest.raises(ValueError, match="not monotonic"):
+    with pytest.raises(ValueError, match=error):
         ref.ref_interpolate_monotonic(da, dc, [850.0])
-    result = vx.interpolate_monotonic(da, dc, [850.0])
+    with pytest.raises(ValueError, match=error):
+        vx.interpolate_monotonic(da, dc, [850.0])
 
-    assert result.shape == (1,)
 
-
-def test_xr_interpolate_to_pressure_not_monotonic_does_not_raise():
+def test_xr_interpolate_to_pressure_not_monotonic_raises():
     da = xr.DataArray([1.0, 2.0, 3.0, 4.0], dims="z")
     dp = xr.DataArray([1000.0, 900.0, 950.0, 800.0], dims="z")
+    error = "target data is not monotonic in the vertical dimension"
 
-    with pytest.raises(ValueError, match="not monotonic"):
+    with pytest.raises(ValueError, match=error):
         ref.ref_interpolate_to_pressure_levels(da, dp, [850.0])
-    result = vx.interpolate_to_pressure_levels(da, dp, [850.0])
-
-    assert result.shape == (1,)
+    with pytest.raises(ValueError, match=error):
+        vx.interpolate_to_pressure_levels(da, dp, [850.0])

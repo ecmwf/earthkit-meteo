@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Literal, Sequence
 
 import numpy as np
+from earthkit.utils.array import array_namespace
 
 try:
     import xarray as xr
@@ -12,6 +13,8 @@ except ImportError as e:
 from .. import array
 from ..array.interpolation import _PRESSURE_UNITS, _THETA_UNITS
 from ._wrap import Arg, apply_vertical, check_vertical_dim, levels_arg, profile_arg, single_level_args, temporary_dim
+
+_NOT_MONOTONIC = "target data is not monotonic in the vertical dimension"
 
 __all__ = [
     "interpolate_monotonic",
@@ -46,6 +49,301 @@ def _paired(**aux):
             raise ValueError(f'"aux_{kind}_level_data" and "aux_{kind}_level_coord" must be given together.')
 
 
+def _first_column(coord):
+    """Return the column of ``coord`` along its last axis, at the zero index of the other axes (a view)."""
+    return coord[(0,) * (coord.ndim - 1) + (slice(None),)]
+
+
+def _collapse(coord):
+    """Return the only column of ``coord`` when all its columns are the same, else ``coord``.
+
+    :func:`earthkit.meteo.vertical.xarray._wrap.apply_vertical` broadcasts the vertical coordinate
+    to the shape of the data. When it varies only along the vertical dimension the axes it is
+    broadcast over have stride 0: every column is the first one and the monotonicity check can be
+    done on that one column instead of on the whole block.
+    """
+    strides = getattr(coord, "strides", None)
+    if isinstance(strides, tuple) and coord.ndim > 1 and all(s == 0 for s in strides[:-1]):
+        return _first_column(coord)
+    return coord
+
+
+def _column_direction(column, xp) -> int:
+    """Return the direction of the finite values of ``column``: 1, -1, or 0 when they give no hint.
+
+    Without a hint means that the column has less than two finite values or that its first and
+    last finite value are the same, which no strictly monotonic column can do.
+    """
+    values = column[xp.isfinite(column)]
+    if len(values) < 2:
+        return 0
+    if bool(values[-1] > values[0]):
+        return 1
+    if bool(values[-1] < values[0]):
+        return -1
+    return 0
+
+
+def _exact_dtype(dtype, xp) -> bool:
+    """Whether ``dtype`` holds whole numbers: a signed or unsigned integer, or a bool."""
+    return bool(xp.issubdtype(dtype, xp.integer) or xp.issubdtype(dtype, xp.bool_))
+
+
+def _integer_monotonic(coord, xp) -> bool:
+    """Whether ``coord`` of integer or bool data type is strictly monotonic in a shared direction.
+
+    ``coord`` has the vertical axis last. Such a coordinate has no NaN and no infinite value, so
+    every value is compared, and the direction is read from the ends of the first column as for a
+    floating point one: equal ends give no direction, which no strictly monotonic column can do.
+
+    The neighbours of each column are compared on their own values, and not on their differences
+    as the floating point paths do: a difference overflows for the signed types and wraps around
+    for the unsigned ones, and a cast to float64, needed by the differences of infinities, would
+    make two consecutive 64-bit integers above 2**53 equal.
+    """
+    column = _first_column(coord)
+    if bool(column[-1] == column[0]):
+        return False
+    if bool(column[-1] > column[0]):
+        return bool(xp.all(coord[..., 1:] > coord[..., :-1]))
+    return bool(xp.all(coord[..., :-1] > coord[..., 1:]))
+
+
+def _point_major(coord) -> bool:
+    """Whether ``coord`` is laid out point after point, the differences of its last axis being
+    the differences of one pass over its whole buffer (the layout of the dask chunks, and of a
+    single collapsed column).
+    """
+    flags = getattr(coord, "flags", None)
+    return flags is not None and bool(flags["C_CONTIGUOUS"])
+
+
+def _flat_verdict(coord, xp, direction: int):
+    """Judge ``coord`` on the differences of its whole buffer: True (passes), False (fails) or None.
+
+    The block must be point-major (:func:`_point_major`); the differences of its last axis then
+    come out of one pass over the buffer, about twice as fast as one difference run per column.
+    The last level of a column is followed in the buffer by the first level of the next column,
+    not by its own next level: those differences get a value no column of this direction can
+    have, so that they neither pass nor fail the test, and every non-finite value keeps a
+    difference of its own that is not one of those.
+
+    True means that all the remaining differences go the way of ``direction`` with a strict sign:
+    a column then is monotonic, and a non-finite value could only have hidden a difference of the
+    neutral extreme at its column's end, where the finite values keep their order. False means
+    that one such difference is finite and goes against ``direction``, between two finite values:
+    the block fails. None means that a non-finite difference is in the way: only the scan of
+    :func:`_scanned_monotonic`, which compares the values and not their differences, can tell.
+    """
+    nlev = coord.shape[-1]
+    # subtracting two infinite values warns, and such a difference only tells that a value is
+    # not finite, which the scan then leaves out
+    with np.errstate(invalid="ignore", over="ignore"):
+        diff = xp.diff(coord.reshape(-1))
+    # the cross-column differences, which no column of this direction can give
+    diff[nlev - 1 :: nlev] = direction * xp.inf
+    edge = xp.max(diff) if direction < 0 else xp.min(diff)
+    if bool(edge * direction > 0.0):
+        return True
+    if bool(xp.isfinite(edge)):
+        return False
+    return None
+
+
+_SCAN_TILE = 128  # columns per tile of the transpose copy of _scan_columns
+
+
+def _scan_columns(coord, xp):
+    """The columns of ``coord`` as the rows of a 2D array whose level vectors are contiguous.
+
+    ``coord`` has the vertical axis last, so a row here is one level of all the columns, which is
+    the vector the scans step through. For a block laid out level after level (F-contiguous, as
+    xarray hands its numpy blocks over) this is the free transpose view, for a collapsed 1D block
+    it is that block as one column, and for a 2D block laid out point after point (C-contiguous,
+    as dask materialises its chunks) the view is made contiguous one tile of columns at a time:
+    that costs a copy of the block which cache blocking keeps to its own read and write, and it
+    spares every later step its strided re-reads of the whole block. A block keeps the horizontal
+    dimensions of the data, so it also arrives with more than two of them (e.g. ("level", "x",
+    "z")): its transpose is then none of the cases above and is copied whole, correctly if not
+    quickly.
+    """
+    columns = xp.moveaxis(coord, -1, 0)
+    if columns.ndim == 1:
+        return columns.reshape(columns.shape[0], 1)
+    flags = getattr(columns, "flags", None)
+    if flags is not None and flags["C_CONTIGUOUS"]:
+        return columns.reshape(columns.shape[0], -1)
+    if columns.ndim == 2:
+        nlev, ncol = columns.shape
+        out = xp.empty((nlev, ncol), dtype=columns.dtype)
+        for j in range(0, ncol, _SCAN_TILE):
+            xp.copyto(out[:, j : j + _SCAN_TILE], columns[:, j : j + _SCAN_TILE])
+        return out
+    return xp.ascontiguousarray(columns).reshape(columns.shape[0], -1)
+
+
+def _fast_scan(columns, xp, direction: int) -> bool:
+    """Return True when the scan of the rule finds no break, except that infinities can make it.
+
+    ``columns`` has one row per level and its level vectors contiguous; it is scanned as a loop
+    over its rows, every step a vector operation over the columns, which numpy's accumulate along
+    an axis does one element at a time and so costs about ten times more. The running extreme in
+    ``run`` starts at the neutral value of the direction and takes the finite values as they come:
+    every comparison against NaN is False and ``fmax``/``fmin`` ignore a NaN operand, so a NaN
+    level can neither break the scan nor move the running extreme, exactly as the rule wants. An
+    infinite value in a column does break it where the rule passes it by: it fires the comparison
+    against itself or it carries the running extreme past every finite value after it, so a False
+    here is only sure on columns without infinities and otherwise needs :func:`_careful_scan`. A
+    True is sure whatever the columns hold.
+    """
+    run = xp.full(columns.shape[1], -xp.inf if direction > 0 else xp.inf)
+    broken = xp.empty(columns.shape[1], dtype=bool)
+    strict = xp.less_equal if direction > 0 else xp.greater_equal
+    merge = xp.fmax if direction > 0 else xp.fmin
+    for i in range(columns.shape[0]):
+        level = columns[i]
+        strict(level, run, out=broken)
+        if bool(broken.any()):
+            return False
+        merge(run, level, out=run)
+    return True
+
+
+def _careful_scan(columns, xp, direction: int) -> bool:
+    """Return True when every column of ``columns`` is strictly monotonic in ``direction``.
+
+    The exact scan of the rule, the fallback of :func:`_fast_scan` for the break that an infinite
+    value can fake: each level is copied and its non-finite values replaced by the neutral extreme
+    of the direction, where they cannot break the comparison and cannot move the running extreme,
+    and the positions that were finite are the only ones the comparison may answer for.
+    """
+    neutral = -xp.inf if direction > 0 else xp.inf
+    strict = xp.less_equal if direction > 0 else xp.greater_equal
+    merge = xp.maximum if direction > 0 else xp.minimum
+    run = xp.full(columns.shape[1], neutral)
+    level = xp.empty(columns.shape[1], dtype=columns.dtype)
+    finite = xp.empty(columns.shape[1], dtype=bool)
+    not_finite = xp.empty(columns.shape[1], dtype=bool)
+    broken = xp.empty(columns.shape[1], dtype=bool)
+    for i in range(columns.shape[0]):
+        xp.copyto(level, columns[i])
+        xp.isfinite(level, out=finite)
+        xp.logical_not(finite, out=not_finite)
+        xp.copyto(level, neutral, where=not_finite)
+        strict(level, run, out=broken)
+        xp.logical_and(broken, finite, out=broken)
+        if bool(broken.any()):
+            return False
+        merge(level, run, out=run)
+    return True
+
+
+def _scanned_monotonic(coord, xp, direction: int) -> bool:
+    """Return True when every column of ``coord`` is strictly monotonic in ``direction``.
+
+    ``coord`` has the vertical axis last and the non-finite values are left out, so a level is
+    compared with the extreme of the finite levels before it along the vertical axis: its running
+    maximum when the column increases (``direction`` 1) and its running minimum when it decreases
+    (-1). A level that does not go beyond that extreme breaks the strict monotonicity, and so does
+    a level equal to it, also when the two are separated by NaN. A column with less than two finite
+    values has nothing to break and is monotonic in both directions.
+
+    The scan runs over the levels of :func:`_scan_columns` as the loop of :func:`_fast_scan`, and
+    only when that sees a break, again as the loop of :func:`_careful_scan` which leaves the
+    infinite values out too.
+    """
+    columns = _scan_columns(coord, xp)
+    if _fast_scan(columns, xp, direction):
+        return True
+    return _careful_scan(columns, xp, direction)
+
+
+def _check_monotonic(coord) -> None:
+    """Raise when the vertical coordinate of a block is not strictly monotonic in a shared direction.
+
+    ``coord`` has the vertical axis last, as the blocks given to the array functions. Only the
+    finite values of a column are compared with each other, also when NaN or infinite values are
+    in between them, and the comparison is strict: two equal values in a column are not monotonic.
+    All the columns of the block must go the same way; a column with less than two finite values
+    goes both ways, so it neither decides the direction nor fails.
+
+    A coordinate of integer or bool data type is checked on the neighbouring values themselves, by
+    :func:`_integer_monotonic`: its values have no non-finite value, but they are not exact as
+    float64 above 2**53 and their differences overflow or wrap around.
+
+    The differences along the vertical axis decide the check on their own when every coordinate
+    value is finite, which is the usual case: a column then is monotonic exactly when all its
+    differences have the same strict sign, and the sign of the first usable column tells which one
+    to look for. :func:`_flat_verdict` takes those differences for a point-major block, for which
+    they come out of a single pass over its whole buffer; the ones along the last axis decide the
+    check for the other blocks. A verdict that a non-finite value gets in the way, and a block
+    whose columns give no hint of a direction, lead to :func:`_scanned_monotonic`, which is
+    slower: it steps over the levels of a contiguous view of the block, one vectorised comparison
+    and merge per level, because numpy's own accumulate along an axis walks it one element at a
+    time.
+    """
+    xp = array_namespace(coord)
+    coord = _collapse(coord)
+    if coord.shape[-1] < 2:
+        return  # nothing to compare: the array function raises for a single level
+    if not xp.issubdtype(coord.dtype, xp.floating):
+        if _exact_dtype(coord.dtype, xp):
+            if not _integer_monotonic(coord, xp):
+                raise ValueError(_NOT_MONOTONIC)
+            return
+        # the other data types (e.g. datetime64) are counted in units that float64 can hold
+        coord = xp.asarray(coord, dtype="float64")  # their differences can overflow
+
+    # the direction all the columns of a valid block go, read from the first one that can give it
+    direction = _column_direction(_first_column(coord), xp)
+    if direction and _point_major(coord):
+        # the differences of the whole buffer, with the few values a non-finite one can hide
+        verdict = _flat_verdict(coord, xp, direction)
+        if verdict is True:
+            return
+        if verdict is None and _scanned_monotonic(coord, xp, direction):
+            return
+        raise ValueError(_NOT_MONOTONIC)
+
+    # subtracting the infinite values warns, and their difference only tells that a value is not
+    # finite, which the scan below then leaves out
+    with np.errstate(invalid="ignore", over="ignore"):
+        diff = xp.diff(coord, axis=-1)
+    # the differences going that way everywhere, with a strict sign, also means that none of them
+    # is NaN or infinite: a column of finite values only, with the neighbours to compare
+    if direction < 0 and bool(xp.max(diff) < 0.0):
+        return
+    if direction > 0 and bool(xp.min(diff) > 0.0):
+        return
+
+    if bool(xp.isfinite(xp.min(diff))) and bool(xp.isfinite(xp.max(diff))):
+        # every coordinate value is finite, so the two tests above already cover the whole rule
+        raise ValueError(_NOT_MONOTONIC)
+
+    if direction == 0:
+        monotonic = _scanned_monotonic(coord, xp, 1) or _scanned_monotonic(coord, xp, -1)
+    else:
+        monotonic = _scanned_monotonic(coord, xp, direction)
+    if not monotonic:
+        raise ValueError(_NOT_MONOTONIC)
+
+
+def _with_monotonic_check(block_func, coord_name: str):
+    """Return ``block_func`` checking the strict monotonicity of its vertical coordinate ``coord_name``.
+
+    The coordinate is checked on every block the array function is called with, so a computation
+    with dask arrays stays lazy and raises when it is computed. With numpy the whole call is one
+    block, which raises in the call itself. The callers leave ``block_func`` unwrapped when their
+    ``check_monotonic`` argument is False, so that the check costs nothing.
+    """
+
+    def wrapper(**kwargs):
+        _check_monotonic(kwargs[coord_name])
+        return block_func(**kwargs)
+
+    return wrapper
+
+
 def interpolate_monotonic(
     data: xr.DataArray,
     coords: xr.DataArray,
@@ -57,6 +355,8 @@ def interpolate_monotonic(
     aux_min_level_coord: xr.DataArray | float | None = None,
     aux_max_level_data: xr.DataArray | float | None = None,
     aux_max_level_coord: xr.DataArray | float | None = None,
+    *,
+    check_monotonic: bool = True,
 ) -> xr.DataArray:
     """Interpolate a field to isolevels of a monotonic target field.
 
@@ -95,6 +395,12 @@ def interpolate_monotonic(
         auxiliary data for the levels above the maximum level of ``coords``.
     aux_max_level_coord : xarray.DataArray or float, optional
         coordinates of ``aux_max_level_data``. Must be given together with it.
+    check_monotonic : bool
+        whether to check that ``coords`` is strictly monotonic along ``vertical_dim`` before
+        interpolating each block. Set it to False to skip the check and its cost when the
+        coordinate is known to be monotonic: the check does not run at all then. The check
+        usually adds a few percent to the run time, and more when ``coords`` contains NaN values
+        or the input is a dask array.
 
     Returns
     -------
@@ -104,6 +410,16 @@ def interpolate_monotonic(
         attributes and the coordinates not depending on ``vertical_dim`` are the ones of
         ``data``. The values are NaN where the interpolation is not possible; for "nearest" the
         value of the closest end level is used outside the coordinate range.
+
+    Raises
+    ------
+    ValueError
+        If ``coords`` is not strictly monotonic along ``vertical_dim`` in every column of the
+        block that is computed, ignoring its non-finite values, unless ``check_monotonic`` is
+        False. All the columns of a block must go the same way, so individually monotonic columns
+        going in opposite directions raise; with numpy the whole call is one block, so this is the
+        whole array. The check runs on every block, so with dask the error comes when the result is
+        computed.
 
     """
     check_vertical_dim(data, vertical_dim)
@@ -126,8 +442,12 @@ def interpolate_monotonic(
         aux_max_level_coord=aux_max_level_coord,
     )
 
+    block_func = array.interpolate_monotonic
+    if check_monotonic:
+        block_func = _with_monotonic_check(block_func, "coords")
+
     return apply_vertical(
-        array.interpolate_monotonic,
+        block_func,
         [
             Arg("data", data, vertical_dim),
             profile_arg("coords", coords, data, vertical_dim),
@@ -152,6 +472,8 @@ def interpolate_to_pressure_levels(
     aux_min_level_coord: xr.DataArray | float | None = None,
     aux_max_level_data: xr.DataArray | float | None = None,
     aux_max_level_coord: xr.DataArray | float | None = None,
+    *,
+    check_monotonic: bool = True,
 ) -> xr.DataArray:
     """Interpolate a field to pressure coordinates.
 
@@ -184,12 +506,24 @@ def interpolate_to_pressure_levels(
         see :func:`interpolate_monotonic`
     aux_max_level_coord : xarray.DataArray or float, optional
         pressure (Pa) of ``aux_max_level_data``
+    check_monotonic : bool
+        whether to check that ``p`` is strictly monotonic along ``vertical_dim`` before
+        interpolating each block. See :func:`interpolate_monotonic`.
 
     Returns
     -------
     field_on_target : xarray.DataArray
         field on target (i.e., pressure) coordinates, labelled in Pa. See
         :func:`interpolate_monotonic`.
+
+    Raises
+    ------
+    ValueError
+        If ``check_monotonic`` is True and ``p`` is not strictly monotonic along ``vertical_dim``
+        in every column of the block that is computed, ignoring its non-finite values. All the
+        columns of a block must go the same way, so individually monotonic columns going in
+        opposite directions raise; with numpy the whole call is one block, so this is the whole
+        array. See :func:`interpolate_monotonic`.
 
     """
     check_vertical_dim(data, vertical_dim)
@@ -219,8 +553,12 @@ def interpolate_to_pressure_levels(
         aux_max_level_coord=aux_max_level_coord,
     )
 
+    block_func = array.interpolate_to_pressure_levels
+    if check_monotonic:
+        block_func = _with_monotonic_check(block_func, "p")
+
     return apply_vertical(
-        array.interpolate_to_pressure_levels,
+        block_func,
         [
             Arg("data", data, vertical_dim),
             profile_arg("p", p, data, vertical_dim),
