@@ -16,8 +16,6 @@ from earthkit.meteo import thermo
 from earthkit.meteo.constants import constants
 from earthkit.meteo.thermo.array import es_comp
 
-_VALID_LIFT_METHODS = ("emanuel", "ifs")
-
 # Latent heat of sublimation as used in the IFS (RLSTT) [J/kg]
 _LS = 2.8345e6
 
@@ -295,26 +293,68 @@ def _saturation_adjustment(p, t, q):
 
     Returns the adjusted temperature (K) and specific humidity (kg/kg).
     """
-    retv = constants.Rv / constants.Rd - 1.0
-    # Derivatives of the IFS saturation vapour pressure formulas
-    r5_water = es_comp.C3W * (es_comp.T0 - es_comp.C4W) * constants.Lv / constants.c_pd
-    r5_ice = es_comp.C3I * (es_comp.T0 - es_comp.C4I) * _LS / constants.c_pd
+    rv_over_rd_minus_one = constants.Rv / constants.Rd - 1.0
+    # Factors of (L / c_p) dq_sat/dT from the IFS saturation vapour pressure formulas
+    dqsat_dt_factor_water = es_comp.C3W * (es_comp.T0 - es_comp.C4W) * constants.Lv / constants.c_pd
+    dqsat_dt_factor_ice = es_comp.C3I * (es_comp.T0 - es_comp.C4I) * _LS / constants.c_pd
 
-    cond_first = None
+    condensate_first_step = None
     for _ in range(2):
-        alpha = _liquid_fraction(t)
+        liquid_fraction = _liquid_fraction(t)
         q_sat = np.minimum(0.5, constants.epsilon * thermo.saturation_vapour_pressure(t, phase="mixed") / p)
-        cor = 1.0 - retv * q_sat
-        dqsat_dt = alpha * r5_water / np.square(t - es_comp.C4W) + (1.0 - alpha) * r5_ice / np.square(t - es_comp.C4I)
-        cond = (q * cor**2 - q_sat * cor) / (cor**2 + q_sat * dqsat_dt)
-        if cond_first is None:
-            cond = np.maximum(cond, 0.0)
-            cond_first = cond
+        q_sat_correction = 1.0 - rv_over_rd_minus_one * q_sat
+        dqsat_dt = liquid_fraction * dqsat_dt_factor_water / np.square(t - es_comp.C4W) + (
+            1.0 - liquid_fraction
+        ) * dqsat_dt_factor_ice / np.square(t - es_comp.C4I)
+        condensate = (q * q_sat_correction**2 - q_sat * q_sat_correction) / (q_sat_correction**2 + q_sat * dqsat_dt)
+        if condensate_first_step is None:
+            # Condensation only: a subsaturated parcel is left unchanged
+            condensate = np.maximum(condensate, 0.0)
+            condensate_first_step = condensate
         else:
-            cond = np.where(cond_first == 0.0, 0.0, cond)
-        t = t + (alpha * constants.Lv + (1.0 - alpha) * _LS) / constants.c_pd * cond
-        q = q - cond
+            condensate = np.where(condensate_first_step == 0.0, 0.0, condensate)
+        latent_heat = liquid_fraction * constants.Lv + (1.0 - liquid_fraction) * _LS
+        t = t + latent_heat / constants.c_pd * condensate
+        q = q - condensate
     return t, q
+
+
+def _lift_parcel_emanuel(p, p_start, t_start, q_start, p_lcl, ept_method):
+    """Dry adiabatic ascent to the LCL, then pseudo-adiabatic ascent along the
+    moist adiabats of :func:`_moist_ascent_lookup_table`, with saturation over water.
+
+    ``p`` has shape ``(n_levels, ...)`` with ASCENDING pressure (index 0 is the
+    top) and NaN levels at the end. Returns the parcel temperature and specific
+    humidity on the levels of ``p``, NaN below the parcel origin.
+    """
+    theta_parcel = thermo.potential_temperature(t_start, p_start)
+    theta_ep_parcel = thermo.ept_from_specific_humidity(t_start, q_start, p_start, method=ept_method)
+
+    lookup_table = _moist_ascent_lookup_table(ept_method)
+    t_interp = interpolate.RegularGridInterpolator(
+        (lookup_table["theta_ep"], lookup_table["pressure"]),
+        lookup_table["temperature"].T,
+        method="linear",
+        bounds_error=False,
+        fill_value=np.nan,
+    )
+    theta_ep_points = np.broadcast_to(theta_ep_parcel, p.shape)
+    t_parcel = t_interp(np.stack([theta_ep_points.ravel(), p.ravel()], axis=-1)).reshape(p.shape)
+    q_parcel = np.full(p.shape, np.nan)
+
+    # Moist adiabatic ascent above the LCL: the parcel is saturated
+    above_lcl = p < p_lcl[None]
+    q_parcel[above_lcl] = thermo.saturation_specific_humidity(t_parcel[above_lcl], p[above_lcl], phase="water")
+
+    t_parcel[p > p_start[None]] = np.nan
+
+    # Dry adiabatic ascent to the LCL: specific humidity is conserved
+    below_lcl = (p > p_lcl[None]) & (p <= p_start[None])
+    t_dry = thermo.temperature_from_potential_temperature(theta_parcel[None], p)
+    t_parcel[below_lcl] = t_dry[below_lcl]
+    q_parcel[below_lcl] = np.broadcast_to(q_start[None], p.shape)[below_lcl]
+
+    return t_parcel, q_parcel
 
 
 def _lift_parcel_ifs(p, p_start, t_start, q_start, max_dp=1000.0):
@@ -338,33 +378,38 @@ def _lift_parcel_ifs(p, p_start, t_start, q_start, max_dp=1000.0):
     has_start = at_or_above_start.any(axis=0)
     idx_start = np.where(has_start, n_levels - 1 - np.argmax(at_or_above_start[::-1], axis=0), -1)
 
-    p_cur = np.array(p_start, dtype=float)
-    t_cur = np.array(t_start, dtype=float)
-    q_cur = np.array(q_start, dtype=float)
+    p_prev = np.array(p_start, dtype=float)
+    t_prev = np.array(t_start, dtype=float)
+    q_prev = np.array(q_start, dtype=float)
 
-    for k in range(n_levels - 1, -1, -1):
-        active = (k <= idx_start) & np.isfinite(p[k])
+    # Lift level by level from the bottom (high index) to the top
+    for level in range(n_levels - 1, -1, -1):
+        active = (level <= idx_start) & np.isfinite(p[level])
         if not active.any():
             continue
 
-        lp0 = np.log(p_cur[active])
-        lp1 = np.log(p[k][active])
-        n_sub = max(1, int(np.ceil(np.max(p_cur[active] - p[k][active]) / max_dp)))
-        t_k, q_k = t_cur[active], q_cur[active]
-        for j in range(1, n_sub + 1):
-            t_k = t_k * np.exp(constants.kappa * (lp1 - lp0) / n_sub)
-            t_k, q_k = _saturation_adjustment(np.exp(lp0 + (lp1 - lp0) * j / n_sub), t_k, q_k)
+        p_top = p[level][active]
+        log_p_bottom = np.log(p_prev[active])
+        log_p_top = np.log(p_top)
+        n_substeps = max(1, int(np.ceil(np.max(p_prev[active] - p_top) / max_dp)))
+        t_step, q_step = t_prev[active], q_prev[active]
+        for step in range(1, n_substeps + 1):
+            # Dry step at constant potential temperature, then saturation adjustment
+            t_step = t_step * np.exp(constants.kappa * (log_p_top - log_p_bottom) / n_substeps)
+            p_step = np.exp(log_p_bottom + (log_p_top - log_p_bottom) * step / n_substeps)
+            t_step, q_step = _saturation_adjustment(p_step, t_step, q_step)
 
-        p_cur[active] = p[k][active]
-        t_cur[active] = t_k
-        q_cur[active] = q_k
-        t_parcel[k][active] = t_k
-        q_parcel[k][active] = q_k
+        p_prev[active] = p_top
+        t_prev[active] = t_step
+        q_prev[active] = q_step
+        t_parcel[level][active] = t_step
+        q_parcel[level][active] = q_step
 
     return t_parcel, q_parcel
 
 
 _VALID_EXTRA_OUTPUTS = frozenset(["lcl", "lfc", "el", "parcel", "parcel_path"])
+_VALID_LIFT_METHODS = frozenset(["emanuel", "ifs"])
 
 
 @dc.dataclass(frozen=True)
@@ -392,7 +437,7 @@ class _CapeCinComp:
         lift_method="emanuel",
     ):
         if lift_method not in _VALID_LIFT_METHODS:
-            raise ValueError(f"Invalid lift_method={lift_method!r}. Allowed values are: {list(_VALID_LIFT_METHODS)}")
+            raise ValueError(f"Invalid lift_method={lift_method!r}. Allowed values are: {sorted(_VALID_LIFT_METHODS)}")
         self.lcl_method = lcl_method
         self.ept_method = ept_method
         self.lift_method = lift_method
@@ -401,53 +446,6 @@ class _CapeCinComp:
         dewpoint = thermo.dewpoint_from_specific_humidity(q_departure, p_departure)
         t_LCL, p_LCL = thermo.lcl(t_departure, dewpoint, p_departure, method=self.lcl_method)
         return p_LCL, t_LCL
-
-    def _moist_ascent_lookup_table(self):
-        return _moist_ascent_lookup_table(ept_method=self.ept_method)
-
-    def _lift_parcel_emanuel(self, p_start, t_start, q_start, p, p_lcl):
-        """Dry adiabatic ascent to the LCL, then pseudo-adiabatic ascent along
-        the moist adiabats of the lookup table.
-        """
-        p_shape = p.shape
-        q_parcel = np.zeros(p_shape) * np.nan
-
-        theta_parcel = thermo.potential_temperature(t_start, p_start)
-        theta_ep_parcel = thermo.ept_from_specific_humidity(t_start, q_start, p_start, method=self.ept_method)
-
-        # Moist adiabatic ascent
-        above_lcl = p_lcl[None, ...] > p
-        p_2d = p * np.ones(p_shape)
-        # theta_ep_parcel_2d = theta_ep_parcel[None, ...] * np.ones(p_shape)
-        theta_ep_1d = np.broadcast_to(theta_ep_parcel, (p_shape)).flatten()
-        points = np.concatenate((theta_ep_1d[:, None], p.flatten()[:, None]), axis=1)
-
-        lookup_table = self._moist_ascent_lookup_table()
-        t_moist_adiabat, theta_ep_range, p_range = (
-            lookup_table["temperature"],
-            lookup_table["theta_ep"],
-            lookup_table["pressure"],
-        )
-        # t_interp = interpolate.RectBivariateSpline(p_range, theta_ep_range, t_moist_adiabat)
-        t_interp = interpolate.RegularGridInterpolator(
-            (theta_ep_range, p_range), t_moist_adiabat.T, method="linear", bounds_error=False, fill_value=np.nan
-        )
-        t_parcel = t_interp(points)[:, None].reshape((p_shape))
-
-        # Above the LCL the parcel is saturated.
-        q_parcel[above_lcl] = thermo.saturation_specific_humidity(t_parcel[above_lcl], p_2d[above_lcl], phase="water")
-
-        # Mask out t_parcel below parcel source
-        t_parcel[p > p_start] = np.nan
-
-        # Dry adiabatic ascent to LCL: specific humidity is conserved.
-        between_start_and_lcl = (p > p_lcl[None, ...]) * (p <= p_start[None, ...])
-        t_parcel[between_start_and_lcl] = thermo.temperature_from_potential_temperature(theta_parcel[None, ...], p)[
-            between_start_and_lcl
-        ]
-        q_parcel[between_start_and_lcl] = (q_start[None, ...] * np.ones(p_shape))[between_start_and_lcl]
-
-        return t_parcel, q_parcel
 
     def _lift_parcel(self, p_start, t_start, q_start, p, t, q, zh_agl):
         p_lcl, t_lcl = self._lifted_condensation_level_from_specific_humidity(t_start, p_start, q_start)
@@ -479,7 +477,7 @@ class _CapeCinComp:
         if self.lift_method == "ifs":
             t_parcel, q_parcel = _lift_parcel_ifs(p, p_start, t_start, q_start)
         else:
-            t_parcel, q_parcel = self._lift_parcel_emanuel(p_start, t_start, q_start, p, p_lcl)
+            t_parcel, q_parcel = _lift_parcel_emanuel(p, p_start, t_start, q_start, p_lcl, self.ept_method)
 
         # Calculate buoyancy
         tv_env = thermo.virtual_temperature(t, q)
@@ -1019,7 +1017,7 @@ def mixed_layer_cape_cin(
     vertical_axis=0,
     ept_method="bolton43",
     lcl_method="davies",
-    lift_method: str = "emanuel",
+    lift_method="emanuel",
     allow_nans=True,
 ):
     r"""Compute CAPE and CIN for a parcel averaged over a mixed surface layer.
