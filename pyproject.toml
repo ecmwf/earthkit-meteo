@@ -42,6 +42,9 @@ optional-dependencies.dev = [
 ]
 optional-dependencies.docs = [
   "docutils",
+  "earthkit-data",
+  "earthkit-plots",
+  "ecmwf-opendata",
   "furo",
   "ipykernel",
   "nbconvert",
