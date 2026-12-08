@@ -372,3 +372,5 @@ _util
 docs/experimental
 docs/examples/_*
 tests/data/test-data/
+
+.opencode/

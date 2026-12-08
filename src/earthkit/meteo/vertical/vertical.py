@@ -35,9 +35,9 @@ ArrayLike: TypeAlias = Any
 def _add_optional(kwargs: dict, **optional: Any) -> None:
     """Add the optional keyword arguments to ``kwargs`` when they are not None.
 
-    ``vertical_dim``, ``coord_type`` and ``column_keys`` are only supported by some of the
-    implementations, so they are forwarded only when specified. The implementations use
-    their own defaults otherwise.
+    ``vertical_dim``, ``coord_type``, ``column_keys`` and ``check_monotonic`` are only supported
+    by some of the implementations, so they are forwarded only when specified. The
+    implementations use their own defaults otherwise.
     """
     kwargs.update({k: v for k, v in optional.items() if v is not None})
 
@@ -1743,6 +1743,8 @@ def interpolate_monotonic(
     aux_max_level_data: "ArrayLike | None" = None,
     aux_max_level_coord: "ArrayLike | None" = None,
     vertical_dim: "int | None" = None,
+    *,
+    check_monotonic: None = None,
 ) -> "ArrayLike": ...
 
 
@@ -1758,6 +1760,8 @@ def interpolate_monotonic(
     aux_max_level_data: "xarray.DataArray | float | None" = None,
     aux_max_level_coord: "xarray.DataArray | float | None" = None,
     vertical_dim: "str | None" = None,
+    *,
+    check_monotonic: "bool | None" = None,
 ) -> "xarray.DataArray": ...
 
 
@@ -1774,6 +1778,8 @@ def interpolate_monotonic(
     aux_max_level_coord: "float | FieldList | Field | None" = None,
     vertical_dim: None = None,
     column_keys: "list[str] | None" = None,
+    *,
+    check_monotonic: None = None,
 ) -> "FieldList": ...
 
 
@@ -1789,6 +1795,8 @@ def interpolate_monotonic(
     aux_max_level_coord: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
     vertical_dim: "int | str | None" = None,
     column_keys: "list[str] | None" = None,
+    *,
+    check_monotonic: "bool | None" = None,
 ) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Interpolate data between the same type of monotonic coordinate levels.
 
@@ -1830,6 +1838,17 @@ def interpolate_monotonic(
         non-vertical metadata) is used. It is not supported for array-like and
         xarray.DataArray input.
 
+    check_monotonic: bool | None, optional
+        Only for xarray.DataArray input: whether to check that the vertical coordinate is strictly
+        monotonic along the vertical dimension and to raise a ValueError when it is not. All the
+        columns of a block must go the same way, so individually monotonic columns going in
+        opposite directions raise; with numpy input the whole array is one block. When None
+        (default) the default of the implementation is used, which is True. Set it to False to
+        skip the check and its cost, worth it when the data is trusted. The check usually adds
+        a few percent to the run time, and more when the vertical coordinate contains NaN values
+        or the input is a dask array. Not supported for array-like and FieldList input: passing
+        it raises a TypeError.
+
     Returns
     -------
     array-like | xarray.DataArray | FieldList
@@ -1855,7 +1874,13 @@ def interpolate_monotonic(
         aux_max_level_data=aux_max_level_data,
         aux_max_level_coord=aux_max_level_coord,
     )
-    _add_optional(_kwargs, vertical_dim=vertical_dim, coord_type=coord_type, column_keys=column_keys)
+    _add_optional(
+        _kwargs,
+        vertical_dim=vertical_dim,
+        coord_type=coord_type,
+        column_keys=column_keys,
+        check_monotonic=check_monotonic,
+    )
 
     return dispatch(interpolate_monotonic, xarray=True, fieldlist=True, array=True)(
         data, coords, target_coords, **_kwargs
@@ -1874,6 +1899,8 @@ def interpolate_to_pressure_levels(
     aux_min_level_coord: "ArrayLike | None" = None,
     aux_max_level_data: "ArrayLike | None" = None,
     aux_max_level_coord: "ArrayLike | None" = None,
+    *,
+    check_monotonic: None = None,
 ) -> "ArrayLike": ...
 
 
@@ -1889,6 +1916,8 @@ def interpolate_to_pressure_levels(
     aux_min_level_coord: "xarray.DataArray | float | None" = None,
     aux_max_level_data: "xarray.DataArray | float | None" = None,
     aux_max_level_coord: "xarray.DataArray | float | None" = None,
+    *,
+    check_monotonic: "bool | None" = None,
 ) -> "xarray.DataArray": ...
 
 
@@ -1905,6 +1934,8 @@ def interpolate_to_pressure_levels(
     aux_max_level_data: "float | FieldList | Field | None" = None,
     aux_max_level_coord: "float | FieldList | Field | None" = None,
     column_keys: "list[str] | None" = None,
+    *,
+    check_monotonic: None = None,
 ) -> "FieldList": ...
 
 
@@ -1920,6 +1951,8 @@ def interpolate_to_pressure_levels(
     aux_max_level_data: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
     aux_max_level_coord: "ArrayLike | xarray.DataArray | float | FieldList | Field | None" = None,
     column_keys: "list[str] | None" = None,
+    *,
+    check_monotonic: "bool | None" = None,
 ) -> "ArrayLike | xarray.DataArray | FieldList":
     r"""Interpolate data to pressure levels.
 
@@ -1962,6 +1995,17 @@ def interpolate_to_pressure_levels(
         non-vertical metadata) is used. It is not supported for array-like and
         xarray.DataArray input.
 
+    check_monotonic: bool | None, optional
+        Only for xarray.DataArray input: whether to check that the vertical coordinate is strictly
+        monotonic along the vertical dimension and to raise a ValueError when it is not. All the
+        columns of a block must go the same way, so individually monotonic columns going in
+        opposite directions raise; with numpy input the whole array is one block. When None
+        (default) the default of the implementation is used, which is True. Set it to False to
+        skip the check and its cost, worth it when the data is trusted. The check usually adds
+        a few percent to the run time, and more when the vertical coordinate contains NaN values
+        or the input is a dask array. Not supported for array-like and FieldList input: passing
+        it raises a TypeError.
+
     Returns
     -------
     array-like | xarray.DataArray | FieldList
@@ -1993,7 +2037,7 @@ def interpolate_to_pressure_levels(
         aux_max_level_data=aux_max_level_data,
         aux_max_level_coord=aux_max_level_coord,
     )
-    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys)
+    _add_optional(_kwargs, vertical_dim=vertical_dim, column_keys=column_keys, check_monotonic=check_monotonic)
 
     return dispatch(interpolate_to_pressure_levels, xarray=True, fieldlist=True, array=True)(
         data, p, target_p, **_kwargs

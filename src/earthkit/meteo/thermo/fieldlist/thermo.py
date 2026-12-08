@@ -971,7 +971,7 @@ def dewpoint_from_mixing_ratio(
     line (isohume) of thermodynamic diagrams.
 
     """
-    fieldlist_ufunc_kwargs = {"default_variable": "dewpoint"}
+    fieldlist_ufunc_kwargs = {"default_parameter": "dewpoint"}
     if p is None:
         p = pressure_from_metadata(w)  # convert to Pa
     return fieldlist_ufunc(array.dewpoint_from_mixing_ratio, w, p, fieldlist_ufunc_kwargs=fieldlist_ufunc_kwargs)

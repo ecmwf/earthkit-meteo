@@ -12,6 +12,64 @@ from earthkit.utils.array import array_namespace
 from numpy.typing import ArrayLike
 
 
+def _as_float_coord(xp, x):
+    """Return the coordinate array ``x`` with integer and bool values as float64.
+
+    Interpolation does arithmetic on the coordinates and the targets (differences,
+    absolute values, logarithms) and unsigned integer values wrap around in the
+    differences. The generic array namespace also computes isclose(a, b) as
+    abs(a - b) <= atol + rtol * abs(b), where the subtraction wraps around too, unlike
+    numpy's version which promotes to float. Integer and bool coordinates and targets
+    are converted to float64; every other dtype (float, complex) is kept as it is. The
+    data is never converted, only the coordinates may be.
+    """
+    x = xp.asarray(x)
+    if bool(xp.isdtype(x.dtype, ("integral", "bool"))):
+        x = xp.astype(x, xp.float64)
+    return x
+
+
+def _flip_to_descending(coord, xp):
+    """Return True when the levels of ``coord`` have to be flipped to make them descend.
+
+    ``coord`` already has the vertical axis in the first position. The direction is read
+    from the first column (the first element along the trailing dimensions) that has at
+    least two finite coordinate values, so NaN values at the ends of a column cannot hide
+    the direction of the other columns. When no column has two finite values the end
+    values of the first column are compared instead; this comparison is False when one of
+    them is NaN, leaving the order untouched.
+
+    Only the first column is looked at when it is usable, which is the usual case and
+    costs a few operations on a single level column. Scanning the whole coordinate array
+    is vectorised and happens when the first column cannot give the direction.
+    """
+    nlev = coord.shape[0]
+
+    # the first column: a view, the whole 1D coord when coord is 1D
+    column = coord[(slice(None),) + (0,) * (coord.ndim - 1)]
+    finite = xp.isfinite(column)
+    if int(xp.sum(finite, axis=0)) >= 2:
+        i_first = int(xp.argmax(finite, axis=0))
+        i_last = nlev - 1 - int(xp.argmax(xp.flip(finite, axis=0), axis=0))
+        return bool(column[i_last] > column[i_first])
+
+    if coord.ndim > 1:
+        # the first column has less than two finite values: find the first usable one
+        finite = xp.isfinite(coord)
+        usable = xp.sum(finite, axis=0) >= 2
+        if bool(xp.any(usable)):
+            i_first = xp.expand_dims(xp.argmax(finite, axis=0), axis=0)
+            i_last = xp.expand_dims(nlev - 1 - xp.argmax(xp.flip(finite, axis=0), axis=0), axis=0)
+            ascending = xp.take_along_axis(coord, i_last, axis=0) > xp.take_along_axis(coord, i_first, axis=0)
+            i_col = int(xp.argmax(xp.reshape(usable, (-1,)), axis=0))
+            return bool(xp.reshape(ascending, (-1,))[i_col])
+
+    # no column has at least two finite values
+    first = (0,) * coord.ndim
+    last = (-1,) + (0,) * (coord.ndim - 1)
+    return bool(coord[first] < coord[last])
+
+
 class AuxBottomLayer:
     def __init__(self, aux_data, aux_coord, data, coord, xp):
         aux_data = xp.atleast_1d(aux_data)
@@ -70,6 +128,15 @@ class MonotonicInterpolator:
         coord = xp.atleast_1d(coord)
         data = xp.asarray(data)
 
+        # integer (e.g. unsigned) coordinates and targets would wrap around in the
+        # differences used by _factor() and by the generic implementation of isclose()
+        coord = _as_float_coord(xp, coord)
+        target_coord = _as_float_coord(xp, target_coord)
+        if aux_min_level_coord is not None:
+            aux_min_level_coord = _as_float_coord(xp, aux_min_level_coord)
+        if aux_max_level_coord is not None:
+            aux_max_level_coord = _as_float_coord(xp, aux_max_level_coord)
+
         # move the vertical axis to the first position for easier processing
         if vertical_dim != 0:
             if data.ndim > 1:
@@ -81,12 +148,7 @@ class MonotonicInterpolator:
 
         # Ensure levels are in descending order with respect to the values in the first
         # dimension of coord
-        first = [0] * coord.ndim
-        last = [0] * coord.ndim
-        first = tuple([0] + first[1:])
-        last = tuple([-1] + last[1:])
-
-        if coord[first] < coord[last]:
+        if _flip_to_descending(coord, xp):
             coord = xp.flip(coord, axis=0)
             data = xp.flip(data, axis=0)
 
