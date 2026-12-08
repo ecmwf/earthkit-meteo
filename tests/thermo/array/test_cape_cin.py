@@ -23,6 +23,7 @@ import pytest
 from earthkit.meteo import thermo
 from earthkit.meteo.thermo.array.cape_cin import (
     _lfc_index,
+    _saturation_adjustment,
     _vertical_weighted_mean,
     _where_is_param_zero,
 )
@@ -1211,3 +1212,81 @@ def test_cape_cin_1d_profile_scalar_surface_forms():
     )
     np.testing.assert_allclose(float(cape_1), float(cape_ref), atol=1e-6)
     np.testing.assert_allclose(float(cin_1), float(cin_ref), atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# IFS-style parcel ascent (lift_method="ifs")
+# ---------------------------------------------------------------------------
+
+# Regression values of mixed_layer_cape_cin(..., lift_method="ifs") for CASE_NAMES
+EXPECTED_ML_IFS_CAPE = np.array([0.0, 566.8, 584.0, 1002.9])
+EXPECTED_ML_IFS_CIN = np.array([0.0, 1.2, 0.0, 0.0])
+
+
+def test_mixed_layer_cape_cin_invalid_lift_method_raises():
+    p, zh, t, q = _unstable_1col()
+    with pytest.raises(ValueError, match="lift_method"):
+        thermo.mixed_layer_cape_cin(*_strip_sfc(p, t, q, zh), *_sfc_from_profile(p, t, q, zh), lift_method="pseudo")
+
+
+def test_mixed_layer_cape_cin_ifs_lift():
+    data = CapeCinData()
+    p, zh, t, q = data.p_stacked, data.zh_stacked, data.t_stacked, data.q_stacked
+    cape, cin = thermo.mixed_layer_cape_cin(
+        *_strip_sfc(p, t, q, zh), *_sfc_from_profile(p, t, q, zh), lift_method="ifs"
+    )
+    np.testing.assert_allclose(cape, EXPECTED_ML_IFS_CAPE, atol=1)
+    np.testing.assert_allclose(cin, EXPECTED_ML_IFS_CIN, atol=1)
+
+    # The ice phase releases extra latent heat above the freezing level
+    cape_emanuel = data.expected_cape["mixed"]
+    buoyant = cape_emanuel > 100
+    assert buoyant.any()
+    assert np.all(cape[buoyant] > cape_emanuel[buoyant] + 1)
+
+
+def test_mixed_layer_cape_cin_ifs_lift_parcel_path():
+    p, zh, t, q = _unstable_1col()
+    args = (*_strip_sfc(p, t, q, zh), *_sfc_from_profile(p, t, q, zh))
+    _, _, extras_ifs = thermo.mixed_layer_cape_cin(*args, lift_method="ifs", extra_outputs=["parcel_path"])
+    _, _, extras_emanuel = thermo.mixed_layer_cape_cin(*args, extra_outputs=["parcel_path"])
+    path = extras_ifs["parcel_path"]
+    p_path = path.p[:, 0]
+    t_path = path.t[:, 0]
+    q_path = path.q[:, 0]
+    valid = np.isfinite(t_path)
+
+    # Below the LCL both ascents are dry adiabatic with conserved humidity
+    dry = valid & (p_path > path.lcl.p[0]) & (p_path <= path.origin.p[0])
+    assert dry.sum() >= 2
+    np.testing.assert_allclose(t_path[dry], extras_emanuel["parcel_path"].t[dry, 0], rtol=1e-6)
+    np.testing.assert_allclose(q_path[dry], path.origin.q[0], rtol=1e-10)
+
+    # Above the LCL the parcel is saturated with respect to the water/ice mixture
+    moist = valid & (p_path < path.lcl.p[0])
+    assert moist.sum() >= 2
+    q_sat = thermo.saturation_specific_humidity(t_path[moist], p_path[moist], phase="mixed")
+    np.testing.assert_allclose(q_path[moist], q_sat, rtol=1e-3)
+
+    # Humidity never increases as the parcel rises (index increases downwards)
+    assert np.all(np.diff(q_path[valid]) >= 0)
+
+
+class TestSaturationAdjustment:
+    p = np.array([80000.0, 80000.0, 50000.0])
+    # Temperatures in the water, mixed and ice ranges
+    t = np.array([290.0, 263.0, 240.0])
+
+    def test_subsaturated_parcel_unchanged(self):
+        q = 0.5 * thermo.saturation_specific_humidity(self.t, self.p, phase="mixed")
+        t_adj, q_adj = _saturation_adjustment(self.p, self.t, q)
+        np.testing.assert_array_equal(t_adj, self.t)
+        np.testing.assert_array_equal(q_adj, q)
+
+    def test_supersaturated_parcel_condenses_to_saturation(self):
+        q = 1.2 * thermo.saturation_specific_humidity(self.t, self.p, phase="mixed")
+        t_adj, q_adj = _saturation_adjustment(self.p, self.t, q)
+        assert np.all(t_adj > self.t)
+        assert np.all(q_adj < q)
+        q_sat = thermo.saturation_specific_humidity(t_adj, self.p, phase="mixed")
+        np.testing.assert_allclose(q_adj, q_sat, rtol=1e-3)

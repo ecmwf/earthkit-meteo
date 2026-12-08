@@ -14,6 +14,12 @@ from scipy import interpolate
 
 from earthkit.meteo import thermo
 from earthkit.meteo.constants import constants
+from earthkit.meteo.thermo.array import es_comp
+
+_VALID_LIFT_METHODS = ("emanuel", "ifs")
+
+# Latent heat of sublimation as used in the IFS (RLSTT) [J/kg]
+_LS = 2.8345e6
 
 
 @dc.dataclass(frozen=True)
@@ -272,6 +278,92 @@ def _moist_ascent_lookup_table(ept_method):
     return {"temperature": t_lookup, "theta_ep": theta_ep_range, "pressure": pressure_levels}
 
 
+def _liquid_fraction(t):
+    """Liquid fraction of the condensate in the IFS convection scheme (FOEALFCU).
+
+    1 above 0 °C, 0 below -23 °C and quadratic in between.
+    """
+    return np.square((np.clip(t, es_comp.TI, es_comp.T0) - es_comp.TI) / (es_comp.T0 - es_comp.TI))
+
+
+def _saturation_adjustment(p, t, q):
+    """Isobaric saturation adjustment as in the IFS convection scheme (CUADJTQ, KCALL=1).
+
+    Two Newton iterations with condensation only, for saturation over a mixture
+    of water and ice (see :func:`_liquid_fraction`). Uses constant latent heats
+    of vaporisation and sublimation, as in the IFS.
+
+    Returns the adjusted temperature (K) and specific humidity (kg/kg).
+    """
+    retv = constants.Rv / constants.Rd - 1.0
+    # Derivatives of the IFS saturation vapour pressure formulas
+    r5_water = es_comp.C3W * (es_comp.T0 - es_comp.C4W) * constants.Lv / constants.c_pd
+    r5_ice = es_comp.C3I * (es_comp.T0 - es_comp.C4I) * _LS / constants.c_pd
+
+    cond_first = None
+    for _ in range(2):
+        alpha = _liquid_fraction(t)
+        q_sat = np.minimum(0.5, constants.epsilon * thermo.saturation_vapour_pressure(t, phase="mixed") / p)
+        cor = 1.0 - retv * q_sat
+        dqsat_dt = alpha * r5_water / np.square(t - es_comp.C4W) + (1.0 - alpha) * r5_ice / np.square(t - es_comp.C4I)
+        cond = (q * cor**2 - q_sat * cor) / (cor**2 + q_sat * dqsat_dt)
+        if cond_first is None:
+            cond = np.maximum(cond, 0.0)
+            cond_first = cond
+        else:
+            cond = np.where(cond_first == 0.0, 0.0, cond)
+        t = t + (alpha * constants.Lv + (1.0 - alpha) * _LS) / constants.c_pd * cond
+        q = q - cond
+    return t, q
+
+
+def _lift_parcel_ifs(p, p_start, t_start, q_start, max_dp=1000.0):
+    """Parcel ascent as in the IFS CAPE/CIN diagnostics (CUANCAPE2).
+
+    Between two levels the parcel is lifted at constant potential temperature
+    and then saturation-adjusted with :func:`_saturation_adjustment`; the
+    condensate falls out at once. Layers thicker than ``max_dp`` (Pa) are split
+    into equal steps in log-pressure.
+
+    ``p`` has shape ``(n_levels, ...)`` with ASCENDING pressure (index 0 is the
+    top) and NaN levels at the end. Returns the parcel temperature and specific
+    humidity on the levels of ``p``, NaN below the parcel origin.
+    """
+    n_levels = p.shape[0]
+    t_parcel = np.full(p.shape, np.nan)
+    q_parcel = np.full(p.shape, np.nan)
+
+    # Lowest level at or above the parcel origin
+    at_or_above_start = p <= p_start[None]
+    has_start = at_or_above_start.any(axis=0)
+    idx_start = np.where(has_start, n_levels - 1 - np.argmax(at_or_above_start[::-1], axis=0), -1)
+
+    p_cur = np.array(p_start, dtype=float)
+    t_cur = np.array(t_start, dtype=float)
+    q_cur = np.array(q_start, dtype=float)
+
+    for k in range(n_levels - 1, -1, -1):
+        active = (k <= idx_start) & np.isfinite(p[k])
+        if not active.any():
+            continue
+
+        lp0 = np.log(p_cur[active])
+        lp1 = np.log(p[k][active])
+        n_sub = max(1, int(np.ceil(np.max(p_cur[active] - p[k][active]) / max_dp)))
+        t_k, q_k = t_cur[active], q_cur[active]
+        for j in range(1, n_sub + 1):
+            t_k = t_k * np.exp(constants.kappa * (lp1 - lp0) / n_sub)
+            t_k, q_k = _saturation_adjustment(np.exp(lp0 + (lp1 - lp0) * j / n_sub), t_k, q_k)
+
+        p_cur[active] = p[k][active]
+        t_cur[active] = t_k
+        q_cur[active] = q_k
+        t_parcel[k][active] = t_k
+        q_parcel[k][active] = q_k
+
+    return t_parcel, q_parcel
+
+
 _VALID_EXTRA_OUTPUTS = frozenset(["lcl", "lfc", "el", "parcel", "parcel_path"])
 
 
@@ -297,9 +389,13 @@ class _CapeCinComp:
         self,
         lcl_method="davies",
         ept_method="bolton43",
+        lift_method="emanuel",
     ):
+        if lift_method not in _VALID_LIFT_METHODS:
+            raise ValueError(f"Invalid lift_method={lift_method!r}. Allowed values are: {list(_VALID_LIFT_METHODS)}")
         self.lcl_method = lcl_method
         self.ept_method = ept_method
+        self.lift_method = lift_method
 
     def _lifted_condensation_level_from_specific_humidity(self, t_departure, p_departure, q_departure):
         dewpoint = thermo.dewpoint_from_specific_humidity(q_departure, p_departure)
@@ -309,36 +405,12 @@ class _CapeCinComp:
     def _moist_ascent_lookup_table(self):
         return _moist_ascent_lookup_table(ept_method=self.ept_method)
 
-    def _lift_parcel(self, p_start, t_start, q_start, p, t, q, zh_agl):
+    def _lift_parcel_emanuel(self, p_start, t_start, q_start, p, p_lcl):
+        """Dry adiabatic ascent to the LCL, then pseudo-adiabatic ascent along
+        the moist adiabats of the lookup table.
+        """
         p_shape = p.shape
-        t_parcel = np.zeros(p_shape) * np.nan
         q_parcel = np.zeros(p_shape) * np.nan
-
-        p_lcl, t_lcl = self._lifted_condensation_level_from_specific_humidity(t_start, p_start, q_start)
-        cond = (p <= p_start[None, :]) & (p <= p_lcl[None, :])
-
-        has_lcl = cond.any(axis=0)
-
-        # Index of the last level at or above the LCL (p ascends with index, so
-        # the index increases downwards).
-        idx_lcl_level = np.where(
-            has_lcl,
-            p.shape[0] - 1 - np.argmax(cond[::-1], axis=0),
-            -1,
-        )
-        # The LCL lies between that level and the one below it, and
-        # ``_where_is_param_zero`` expects the lower end of the bracket.
-        idx_below_lcl = np.clip(idx_lcl_level + 1, 0, p.shape[0] - 1)
-        z_lcl = _where_is_param_zero(idx_below_lcl, zh_agl, p - p_lcl)
-
-        # Where the LCL coincides with the lowest valid level (e.g. a saturated
-        # parcel) there is no level below it to interpolate against, so take the
-        # height of that level itself. ``~(... > ...)`` also catches NaN, i.e. a
-        # sub-ground level below the LCL.
-        p_below_lcl = np.take_along_axis(p, idx_below_lcl[None], axis=0).squeeze(0)
-        z_at_lcl_level = np.take_along_axis(zh_agl, np.maximum(idx_lcl_level, 0)[None], axis=0).squeeze(0)
-        lcl_at_level = has_lcl & ~(p_below_lcl > p_lcl)
-        z_lcl[lcl_at_level] = z_at_lcl_level[lcl_at_level]
 
         theta_parcel = thermo.potential_temperature(t_start, p_start)
         theta_ep_parcel = thermo.ept_from_specific_humidity(t_start, q_start, p_start, method=self.ept_method)
@@ -374,6 +446,40 @@ class _CapeCinComp:
             between_start_and_lcl
         ]
         q_parcel[between_start_and_lcl] = (q_start[None, ...] * np.ones(p_shape))[between_start_and_lcl]
+
+        return t_parcel, q_parcel
+
+    def _lift_parcel(self, p_start, t_start, q_start, p, t, q, zh_agl):
+        p_lcl, t_lcl = self._lifted_condensation_level_from_specific_humidity(t_start, p_start, q_start)
+        cond = (p <= p_start[None, :]) & (p <= p_lcl[None, :])
+
+        has_lcl = cond.any(axis=0)
+
+        # Index of the last level at or above the LCL (p ascends with index, so
+        # the index increases downwards).
+        idx_lcl_level = np.where(
+            has_lcl,
+            p.shape[0] - 1 - np.argmax(cond[::-1], axis=0),
+            -1,
+        )
+        # The LCL lies between that level and the one below it, and
+        # ``_where_is_param_zero`` expects the lower end of the bracket.
+        idx_below_lcl = np.clip(idx_lcl_level + 1, 0, p.shape[0] - 1)
+        z_lcl = _where_is_param_zero(idx_below_lcl, zh_agl, p - p_lcl)
+
+        # Where the LCL coincides with the lowest valid level (e.g. a saturated
+        # parcel) there is no level below it to interpolate against, so take the
+        # height of that level itself. ``~(... > ...)`` also catches NaN, i.e. a
+        # sub-ground level below the LCL.
+        p_below_lcl = np.take_along_axis(p, idx_below_lcl[None], axis=0).squeeze(0)
+        z_at_lcl_level = np.take_along_axis(zh_agl, np.maximum(idx_lcl_level, 0)[None], axis=0).squeeze(0)
+        lcl_at_level = has_lcl & ~(p_below_lcl > p_lcl)
+        z_lcl[lcl_at_level] = z_at_lcl_level[lcl_at_level]
+
+        if self.lift_method == "ifs":
+            t_parcel, q_parcel = _lift_parcel_ifs(p, p_start, t_start, q_start)
+        else:
+            t_parcel, q_parcel = self._lift_parcel_emanuel(p_start, t_start, q_start, p, p_lcl)
 
         # Calculate buoyancy
         tv_env = thermo.virtual_temperature(t, q)
@@ -589,8 +695,8 @@ class _CapeCinSurface(_CapeCinComp):
 
 
 class _CapeCinMixed(_CapeCinComp):
-    def __init__(self, layer_depth=5000.0, lcl_method="davies", ept_method="bolton43"):
-        super().__init__(lcl_method=lcl_method, ept_method=ept_method)
+    def __init__(self, layer_depth=5000.0, lcl_method="davies", ept_method="bolton43", lift_method="emanuel"):
+        super().__init__(lcl_method=lcl_method, ept_method=ept_method, lift_method=lift_method)
         self.layer_depth = layer_depth
 
     def _determine_parcel(self, p, zh_agl, t, q, p_sfc, t_sfc, q_sfc):
@@ -913,6 +1019,7 @@ def mixed_layer_cape_cin(
     vertical_axis=0,
     ept_method="bolton43",
     lcl_method="davies",
+    lift_method: str = "emanuel",
     allow_nans=True,
 ):
     r"""Compute CAPE and CIN for a parcel averaged over a mixed surface layer.
@@ -962,6 +1069,18 @@ def mixed_layer_cape_cin(
     layer_depth : float, optional
         Depth (Pa) of the layer over which the parcel is averaged. Defaults to
         ``5000`` Pa.
+    lift_method : str, optional
+        Method used to lift the parcel. Defaults to ``"emanuel"``.
+
+        * ``"emanuel"``: dry adiabatic ascent to the LCL, then pseudo-adiabatic
+          ascent along moist adiabats integrated from the lapse rate of Emanuel
+          (1994), with saturation over water.
+        * ``"ifs"``: the ascent of the IFS CAPE/CIN diagnostics (CUANCAPE2).
+          Between two levels the parcel is lifted at constant potential
+          temperature and then saturation-adjusted as in the IFS convection
+          scheme (CUADJTQ), with saturation over a mixture of water and ice
+          between 0 and -23 °C. The condensate falls out at once. Layers
+          thicker than 10 hPa are split into equal sub-steps.
     allow_nans : bool, optional
         If ``True``, allows NaNs in the input arrays, and ignores levels where
         NaNs are present in the input arrays for the computation.
@@ -977,7 +1096,7 @@ def mixed_layer_cape_cin(
     extras : dict, optional
         Only present when ``extra_outputs`` is non-empty.
     """
-    comp = _CapeCinMixed(layer_depth=layer_depth, lcl_method=lcl_method, ept_method=ept_method)
+    comp = _CapeCinMixed(layer_depth=layer_depth, lcl_method=lcl_method, ept_method=ept_method, lift_method=lift_method)
     return _run_cape_cin(
         comp,
         p,

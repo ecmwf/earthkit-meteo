@@ -3320,6 +3320,7 @@ def mixed_layer_cape_cin(
     vertical_axis: int = 0,
     ept_method: str = "bolton43",
     lcl_method: str = "davies",
+    lift_method: str = "emanuel",
     allow_nans: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     r"""Compute CAPE and CIN for a parcel averaged over a mixed surface layer.
@@ -3351,6 +3352,7 @@ def mixed_layer_cape_cin(
         vertical_axis=vertical_axis,
         ept_method=ept_method,
         lcl_method=lcl_method,
+        lift_method=lift_method,
         allow_nans=allow_nans,
     )
 
