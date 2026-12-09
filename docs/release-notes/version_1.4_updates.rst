@@ -82,11 +82,6 @@ Changes
 
     The two changes above require earthkit-utils 1.1.0 or later
 
-- :py:func:`~earthkit.meteo.vertical.extrapolate_temperature_to_pressure_levels_below_surface` and
-  :py:func:`~earthkit.meteo.vertical.extrapolate_geopotential_to_pressure_levels_below_surface` now accept a list
-  or a 1D array as ``target_p``, which creates a new leading dimension labelled with the target pressures.
-  Previously only a DataArray or a single value was accepted
-
 
 Fixes
 +++++++++++++++++++++++
