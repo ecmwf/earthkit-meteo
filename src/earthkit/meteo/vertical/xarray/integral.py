@@ -303,7 +303,8 @@ def vertical_integral_pressure(
         ``vertical_dim``. Its name is the name of ``data``, its ``long_name`` is "vertical
         integral of <long_name or name of data>" and its ``units`` are the ones of ``data``
         multiplied by "kg m-2" when ``data`` has units. The ``standard_name`` of the data is
-        dropped. NaN values in the input propagate to the output.
+        dropped. NaN values in the input propagate to the output. Integer (also unsigned) and
+        bool ``data`` and ``p`` values are computed in float64.
 
     Raises
     ------
@@ -391,7 +392,8 @@ def vertical_integral_height(
         integral of <long_name or name of data>" and its ``units`` are the ones of ``data``
         multiplied by "m" (without ``rho``) or "kg m-2" (with ``rho``) when ``data`` has
         units. The ``standard_name`` of the data is dropped. NaN values in the input
-        propagate to the output.
+        propagate to the output. Integer (also unsigned) and bool ``data``, ``h`` and ``rho``
+        values are computed in float64.
 
     Raises
     ------

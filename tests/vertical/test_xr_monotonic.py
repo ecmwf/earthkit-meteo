@@ -232,6 +232,77 @@ def test_xr_interpolate_monotonic_float32():
     assert interpolate_monotonic(data, pressure, [500.0]).dtype == np.float32
 
 
+def _integer_columns(dtype):
+    """Integer data and pressure with the matching float64 DataArrays, on the dims ("y", "z", "x").
+
+    The pressure (Pa) decreases by 10000 Pa per level: the values stay strictly monotonic and
+    fit into uint16. Returns ``(data, pressure, fdata, fpressure)``: DataArrays holding the same
+    values, the first two with the integer ``dtype`` data type and the last two as float64.
+    """
+    import xarray as xr
+
+    rng = np.random.default_rng(3)
+    # whole numbers: the float64 and the integer values are the same
+    d = np.round(rng.normal(loc=270.0, scale=5.0, size=(NZ, NY, NX)))
+    p = 10000.0 * (NZ - np.arange(NZ))[:, None, None] + np.round(rng.uniform(-2000.0, 2000.0, size=(NY, NX)))
+    dims = ["y", "z", "x"]
+
+    def make(values):
+        return xr.DataArray(np.moveaxis(values, 0, 1), dims=dims)
+
+    return make(d.astype(dtype)), make(p.astype(dtype)), make(d), make(p)
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@pytest.mark.parametrize("chunked", [False, True], ids=["eager", "dask"])
+@pytest.mark.parametrize("dtype", ["int32", "uint16"])
+def test_xr_interpolate_monotonic_integer_input(dtype, chunked):
+    """Integer data and coordinates are interpolated as float64, also when the dask result
+    is not computed yet.
+    """
+    from earthkit.meteo.vertical import interpolate_monotonic
+
+    data, pressure, fdata, fpressure = _integer_columns(dtype)
+    if chunked:
+        import dask.array
+
+        data, pressure = data.chunk({"x": 2}), pressure.chunk({"x": 2})
+    target = [55000.0, 30000.0, 12000.0]
+    expected = interpolate_monotonic(fdata, fpressure, target)
+
+    result = interpolate_monotonic(data, pressure, target)
+    assert result.dtype == np.float64
+    if chunked:
+        assert isinstance(result.data, dask.array.Array)
+    computed = result.compute()
+    assert computed.dtype == np.float64
+    np.testing.assert_allclose(computed.values, expected.values, equal_nan=True)
+
+
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@pytest.mark.parametrize("chunked", [False, True], ids=["eager", "dask"])
+@pytest.mark.parametrize("dtype", ["int32", "uint16"])
+def test_xr_interpolate_to_pressure_integer_input(dtype, chunked):
+    """The same as above for :func:`interpolate_to_pressure_levels`."""
+    from earthkit.meteo.vertical import interpolate_to_pressure_levels
+
+    data, pressure, fdata, fpressure = _integer_columns(dtype)
+    if chunked:
+        import dask.array
+
+        data, pressure = data.chunk({"x": 2}), pressure.chunk({"x": 2})
+    target = [55000.0, 30000.0, 12000.0]
+    expected = interpolate_to_pressure_levels(fdata, fpressure, target)
+
+    result = interpolate_to_pressure_levels(data, pressure, target)
+    assert result.dtype == np.float64
+    if chunked:
+        assert isinstance(result.data, dask.array.Array)
+    computed = result.compute()
+    assert computed.dtype == np.float64
+    np.testing.assert_allclose(computed.values, expected.values, equal_nan=True)
+
+
 @pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
 @pytest.mark.parametrize(
     "target",
