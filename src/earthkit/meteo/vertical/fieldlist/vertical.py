@@ -13,6 +13,7 @@ from typing import Literal
 
 import numpy as np
 from earthkit.data import Field, FieldList  # type: ignore[import]
+from earthkit.utils.parameters import PARAMS
 from numpy.typing import ArrayLike
 
 from earthkit.meteo import constants
@@ -391,8 +392,8 @@ def pressure_on_hybrid_levels(
         for rv, rl in zip(fl_values, fl_levels):
             yield template.set(
                 values=rv,
-                parameter=params[name],
                 vertical={"level": rl, "level_type": "hybrid"},
+                **PARAMS.field_parameter_metadata(params[name]),
             )
 
     res_keys = output[:-1]  # all output types except "level"
@@ -1464,7 +1465,7 @@ def extrapolate_temperature_to_pressure_levels_below_surface(
     for the algorithm.
     """
     fieldlist_ufunc_kwargs = {
-        "default_variable": "temperature",
+        "default_parameter": "temperature",
         "vertical": _target_pressure_vertical(target_p),
     }
 
@@ -1518,7 +1519,7 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     for the algorithm.
     """
     fieldlist_ufunc_kwargs = {
-        "default_variable": "geopotential",
+        "default_parameter": "geopotential",
         "vertical": _target_pressure_vertical(target_p),
     }
 
