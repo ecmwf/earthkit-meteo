@@ -18,12 +18,44 @@ from _hybrid_core_data import z as _CORE_Z
 from _hybrid_core_data import z_surf as _CORE_ZS
 from _vertical_cases import *  # noqa: F401,F403
 
+import earthkit.meteo.vertical as vertical_public
 import earthkit.meteo.vertical.array as vertical_array
 
 
 @pytest.fixture
 def vertical():
     return vertical_array
+
+
+# --- hybrid_level_parameters returns copies of the cached coefficients ---
+
+
+@pytest.mark.parametrize("n_levels", [91, 137])
+@pytest.mark.parametrize("entry_point", ["array", "public"])
+def test_hybrid_level_parameters_returns_copies(entry_point, n_levels):
+    get = vertical_array.hybrid_level_parameters
+    if entry_point == "public":
+        get = vertical_public.hybrid_level_parameters
+
+    a, b = get(n_levels)
+    assert a.shape == (n_levels + 1,)
+    assert b.shape == (n_levels + 1,)
+    a_ref, b_ref = a.copy(), b.copy()
+
+    # in-place modification of the returned arrays must not corrupt later calls
+    a *= 2
+    b[:] = 0
+
+    a2, b2 = get(n_levels)
+    np.testing.assert_array_equal(a2, a_ref)
+    np.testing.assert_array_equal(b2, b_ref)
+    assert a2 is not a and b2 is not b
+
+    # and the arrays returned on repeated calls are independent objects
+    a2 *= 2
+    a3, b3 = get(n_levels)
+    np.testing.assert_array_equal(a3, a_ref)
+    np.testing.assert_array_equal(b3, b_ref)
 
 
 # --- vertical_dim and surface field handling of the hybrid functions ---

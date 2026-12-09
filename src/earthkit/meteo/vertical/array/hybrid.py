@@ -55,7 +55,8 @@ def hybrid_level_parameters(n_levels: int, model: str = "ifs") -> tuple[NDArray[
     -------
     tuple[NDArray, NDArray]
         A tuple containing the A and B parameters on the hybrid half-levels. See details below. Both are
-        1D numpy arrays of length ``n_levels + 1``.
+        1D numpy arrays of length ``n_levels + 1``. Copies are returned, so modifying the
+        returned arrays in place does not affect later calls.
 
 
     Notes
@@ -97,7 +98,9 @@ def hybrid_level_parameters(n_levels: int, model: str = "ifs") -> tuple[NDArray[
     if model in _CONF:
         if n_levels in _CONF[model]:
             c = _CONF[model][n_levels]
-            return c["A"], c["B"]
+            # return copies: the cached arrays in _CONF must not be corrupted by
+            # in-place modifications performed by the caller
+            return c["A"].copy(), c["B"].copy()
         else:
             raise ValueError(f"Hybrid level parameters not available for {n_levels} levels in model '{model}'.")
     else:
