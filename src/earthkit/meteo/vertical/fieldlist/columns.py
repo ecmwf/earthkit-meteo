@@ -56,7 +56,13 @@ With ``column_keys`` (a list of metadata keys, the keys of
 :py:meth:`earthkit.data.Field.get`) the identity of a column is made only of those keys,
 which replace all the keys above. A vertical key (``"vertical.*"``, ``"level"``,
 ``"levelist"``, ``"levtype"``, ``"typeOfLevel"``, ...) cannot be a column key. A column
-always has a single level type.
+always has a single level type. Every key must have a value in at least one field of the
+data: a key that cannot be read, e.g. a misspelled one, is None in every field and would
+merge all the fields into a single column, so it is an error. A key that only some of the
+fields have is not an error: these fields share an identity. An empty list is a single
+column holding all the fields; pass None to use all the metadata. Keys with no value in
+any field are allowed for the fields of a coordinate, of a target or of a single level
+partner (see below): such a fieldlist has no identity and is reused.
 
 Coordinate association identity
 -------------------------------
@@ -349,6 +355,23 @@ def _check_column_keys(column_keys: Any) -> list[str] | None:
     return sorted(set(keys))
 
 
+def _check_keys_read(name: str, column_keys: list[str], read: set) -> None:
+    """Check that every column key has a value in at least one field.
+
+    A key that cannot be read (e.g. a misspelling) is None in every field: it cannot separate
+    anything and all the fields would be merged into a single column, with no error. Keys with
+    no value in any field are only allowed for the partners of a match, which can have no
+    identity at all (:func:`_pick_index`).
+    """
+    missing = [k for k in column_keys if k not in read]
+    if missing:
+        raise ValueError(
+            f'None of the fields of "{name}" has a value for the "column_keys" {missing}. Such a key cannot '
+            "separate any column: all the fields would be merged into one. Check the spelling of the keys or "
+            "pass a key with a value in at least one field."
+        )
+
+
 def _read_field(field: Field, column_keys: list[str] | None, digests: _GridDigests) -> tuple[tuple, Any, Any]:
     """Read the identity, the level and the level type of a field in a single pass."""
     if column_keys is None:
@@ -466,6 +489,8 @@ def split_columns(fl: FieldList | Field, name: str, column_keys: list[str] | Non
     column_keys: list of str | None
         Metadata keys (as in :py:meth:`earthkit.data.Field.get`) identifying a column. When
         None (default) all the non-vertical metadata is used. Vertical keys are not allowed.
+        Each key must have a value in at least one field of ``fl``. An empty list gives a
+        single column with all the fields of ``fl``.
 
     Returns
     -------
@@ -480,8 +505,10 @@ def split_columns(fl: FieldList | Field, name: str, column_keys: list[str] | Non
     ------
     ValueError
         If ``fl`` is not a Field or a FieldList, if it is empty, if ``column_keys`` contains a
-        vertical key, or if a column has more than one vertical level type or duplicate levels.
-        In the last case the message lists the keys in which the duplicated fields differ.
+        vertical key or a key with no value in any field of ``fl`` (e.g. a misspelled key, which
+        would merge all the fields into a single column), or if a column has more than one
+        vertical level type or duplicate levels. In the last case the message lists the keys in
+        which the duplicated fields differ.
     """
     return _split(fl, name, column_keys, coordinate=False)
 
@@ -493,8 +520,14 @@ def _split(fl: Any, name: str, column_keys: list[str] | None, coordinate: bool) 
 
     digests = _GridDigests()
     groups: dict[tuple, _Group] = {}
+    # the names of the column keys with a value in at least one field, only for the data: a
+    # coordinate or a partner of a match is allowed to have none of them (see _check_keys_read)
+    checked = column_keys if column_keys and not coordinate else None
+    read: set = set()
     for i, field in enumerate(fl):
         key, level, level_type = _read_field(field, column_keys, digests)
+        if checked is not None:
+            read.update(k for k, v in key if v is not None)
         if coordinate:
             # the parameter (e.g. the surface pressure and the pressure of the model levels) does not
             # define a column of a coordinate
@@ -505,6 +538,9 @@ def _split(fl: Any, name: str, column_keys: list[str] | None, coordinate: bool) 
         group.indices.append(i)
         group.levels.append(level)
         group.level_types[_normalise(level_type)] = None
+
+    if checked is not None:
+        _check_keys_read(name, checked, read)
 
     columns = []
     for key, group in groups.items():
@@ -590,7 +626,8 @@ def match_columns(
     name: str
         Name of ``fl``, used in the error messages.
     column_keys: list of str | None
-        The same keys that were used to split the data.
+        The same keys that were used to split the data. A key with no value in any of these
+        fields is not an error, unlike for the data: the fields are matched without it.
     interfaces: bool
         Whether the coordinate may be defined on the layer interfaces.
 
@@ -742,7 +779,8 @@ def match_fields(
     name: str
         Name of ``fl``, used in the error messages.
     column_keys: list of str | None
-        The same keys that were used to split the data.
+        The same keys that were used to split the data. A key with no value in any of these
+        fields is not an error, unlike for the data: the fields are matched without it.
 
     Returns
     -------
@@ -807,7 +845,8 @@ def match_targets(
     name: str
         Name of ``fl``, used in the error messages.
     column_keys: list of str | None
-        The same keys that were used to split the data.
+        The same keys that were used to split the data. A key with no value in any of these
+        fields is not an error, unlike for the data: the fields are matched without it.
 
     Returns
     -------
