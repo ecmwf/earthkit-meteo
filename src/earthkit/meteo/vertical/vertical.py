@@ -990,7 +990,7 @@ def geopotential_on_hybrid_levels(
 def height_on_hybrid_levels(
     t: "ArrayLike",
     q: "ArrayLike",
-    zs: "ArrayLike",
+    zs: "ArrayLike | None",
     sp: "ArrayLike",
     A: "ArrayLike",
     B: "ArrayLike",
@@ -1020,7 +1020,7 @@ def height_on_hybrid_levels(
 def height_on_hybrid_levels(
     t: "FieldList",
     q: "FieldList",
-    zs: "FieldList | Field",
+    zs: "FieldList | Field | None",
     sp: "FieldList | Field",
     A: "ArrayLike | None" = ...,
     B: "ArrayLike | None" = ...,
@@ -1055,8 +1055,16 @@ def height_on_hybrid_levels(
         Specific humidity on hybrid full-levels (kg/kg). Must have the same shape, level
         range and order as ``t``. See the concrete implementations for details.
     zs : ArrayLike | xarray.DataArray | FieldList | Field | float | None
-        Surface geopotential (m2/s2). Not used when ``h_type`` is ``"geopotential"`` and
-        ``h_reference`` is ``"ground"``. See the concrete implementations for details.
+        Surface geopotential (m2/s2). Not used, and can be None, when ``h_type`` is
+        ``"geopotential"`` and ``h_reference`` is ``"ground"``. Required, and therefore not None,
+        for the other combinations. The accepted form depends on the type of ``t``:
+
+        - array-like: an array with the shape of ``t`` without its vertical axis, or a number.
+        - xarray.DataArray: a DataArray without ``vertical_dim`` whose dimensions are dimensions
+          of ``t``, or a number.
+        - FieldList: a Field, or a FieldList with one field for each column of ``t``. A number is
+          not accepted.
+
     sp : ArrayLike | xarray.DataArray | FieldList | Field | float
         Surface pressure (Pa). See the concrete implementations for details.
     A : array-like | xarray.DataArray | None, optional
@@ -1322,7 +1330,7 @@ def interpolate_hybrid_to_height_levels(
     target_h: "ArrayLike",
     t: "ArrayLike",
     q: "ArrayLike",
-    zs: "ArrayLike",
+    zs: "ArrayLike | None",
     sp: "ArrayLike",
     A: "ArrayLike",
     B: "ArrayLike",
@@ -1392,7 +1400,7 @@ def interpolate_hybrid_to_height_levels(
     q: "ArrayLike",
     *,
     sp: "ArrayLike",
-    za: "ArrayLike",
+    za: "ArrayLike | None",
     A: "ArrayLike",
     B: "ArrayLike",
     alpha_top: Literal["ifs", "arpege"] = "ifs",
@@ -1504,8 +1512,16 @@ def interpolate_hybrid_to_height_levels(
         Specific humidity on hybrid full-levels (kg/kg). Must have the same shape, level range
         and order as ``t``.
     zs : array-like | xarray.DataArray | FieldList | Field | float | None
-        Surface geopotential (m2/s2). Not used when ``h_type`` is ``"geopotential"`` and
-        ``h_reference`` is ``"ground"``.
+        Surface geopotential (m2/s2). Not used, and can be None, when ``h_type`` is
+        ``"geopotential"`` and ``h_reference`` is ``"ground"``. Required, and therefore not None,
+        for the other combinations. The accepted form depends on the type of ``data``:
+
+        - array-like: an array with the shape of ``data`` without its vertical axis, or a number.
+        - xarray.DataArray: a DataArray without ``vertical_dim`` whose dimensions are dimensions
+          of ``data``, or a number.
+        - FieldList: a Field, or a FieldList with one field for each column of ``data``. A number
+          is not accepted.
+
     sp : array-like | xarray.DataArray | FieldList | Field | float
         Surface pressure (Pa).
     A : array-like | xarray.DataArray | None, optional
@@ -1724,7 +1740,14 @@ def interpolate_pressure_to_height_levels(
     z : array-like | xarray.DataArray | FieldList
         Geopotential (m2/s2) on the same pressure levels as ``data``.
     zs : array-like | xarray.DataArray | FieldList | Field | float | None
-        Surface geopotential (m2/s2). Only used when ``h_reference`` is ``"ground"``.
+        Surface geopotential (m2/s2). Only used, and therefore required (cannot be None), when
+        ``h_reference`` is ``"ground"``. The accepted form depends on the type of ``data``:
+
+        - array-like: an array with the shape of ``data`` without its vertical axis, or a number.
+        - xarray.DataArray: a DataArray without ``vertical_dim`` whose dimensions are dimensions
+          of ``data``, or a number.
+        - FieldList: a Field, a FieldList with one field for each column of ``data``, or a number.
+
     h_type : {"geometric", "geopotential"}, default="geometric"
         Type of height. Default is ``"geometric"``. Possible values are ``"geometric"`` and
         ``"geopotential"``. An unknown value raises a ValueError.

@@ -20,12 +20,20 @@ from earthkit.meteo.utils.decorators import fieldlist_ufunc
 from earthkit.meteo.utils.fieldlist import get_hybrid_level_parameters
 
 from .. import array
+from ..array.vertical import _check_zs
 from .multicolumn import collect, column_fieldlist, iter_columns
 
 
-def _check_fields(**inputs: object) -> None:
-    """Check that the (required) inputs are a Field or a FieldList."""
+def _check_fields(*, optional: tuple[str, ...] = (), **inputs: object) -> None:
+    """Check that the (required) inputs are a Field or a FieldList.
+
+    The inputs named in ``optional`` may also be None: they are the surface geopotential (``zs``),
+    which some combinations of ``h_type`` and ``h_reference`` do not use. The array implementation
+    checks the same rule, with the same message, for every backend.
+    """
     for name, value in inputs.items():
+        if value is None and name in optional:
+            continue
         if not isinstance(value, (Field, FieldList)):
             raise ValueError(f'"{name}" must be a Field or a FieldList. Found {type(value)}.')
 
@@ -846,7 +854,7 @@ def geopotential_on_hybrid_levels(
 def height_on_hybrid_levels(
     t: FieldList,
     q: FieldList,
-    zs: FieldList | Field,
+    zs: FieldList | Field | None,
     sp: FieldList | Field,
     A: ArrayLike | None = None,
     B: ArrayLike | None = None,
@@ -877,11 +885,12 @@ def height_on_hybrid_levels(
         columns and levels as ``t``, the level ordering can be different. When it holds a single
         column it is used for every column of ``t``, otherwise each column of ``t`` is paired with
         the column of ``q`` with the same time, ensemble, grid and experiment metadata.
-    zs: FieldList|Field
+    zs: FieldList|Field|None
         Surface geopotential (m2/s2). Can be a single Field or a FieldList. A single field is
         used for every column of ``t``. Otherwise it must have exactly one field for each column
-        of ``t``, paired by the same time, ensemble, grid and experiment metadata.
-        Not used when ``h_type`` is ``"geopotential"`` and ``h_reference`` is ``"ground"``.
+        of ``t``, paired by the same time, ensemble, grid and experiment metadata. Not used, and
+        can be None, when ``h_type`` is ``"geopotential"`` and ``h_reference`` is ``"ground"``.
+        Required otherwise. A number is not accepted: use a Field or a FieldList.
     sp: FieldList|Field
         Surface pressure (Pa). Can be a single Field or a FieldList. Paired with the columns of
         ``t`` like ``zs``.
@@ -932,7 +941,8 @@ def height_on_hybrid_levels(
     ------
     ValueError
         If an input is not valid (``zs`` and ``sp`` must be a Field or a FieldList), if
-        ``h_type`` or ``h_reference`` is not valid, if a column
+        ``h_type`` or ``h_reference`` is not valid, if ``zs`` is None while it is needed (unless
+        ``h_type`` is ``"geopotential"`` and ``h_reference`` is ``"ground"``), if a column
         of ``t`` has duplicate levels or more than one level type, if a column of ``t`` has no, or
         more than one, matching column in ``q`` or matching field in ``zs`` or ``sp``, if the
         levels of the columns do not match, if A and B cannot be determined or if ``column_keys``
@@ -970,7 +980,8 @@ def height_on_hybrid_levels(
         )
     param_name = param_names[(h_type, h_reference)]
 
-    _check_fields(q=q, zs=zs, sp=sp)
+    _check_fields(optional=("zs",), q=q, zs=zs, sp=sp)
+    _check_zs(zs, h_type, h_reference, hybrid=True)
 
     results = []
     for col in iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"zs": zs, "sp": sp}):
@@ -1209,12 +1220,12 @@ def interpolate_hybrid_to_height_levels(
     q: FieldList
         Specific humidity on hybrid full-levels (kg/kg). Must have the same columns and levels as
         ``data``, the level ordering can be different. Paired with the columns of ``data`` like ``t``.
-    zs: FieldList|Field
+    zs: FieldList|Field|None
         Surface geopotential (m2/s2). Can be a single Field or a FieldList. A single field is used
         for every column of ``data``. Otherwise it must have exactly one field for each column of
-        ``data``, paired by the same time, ensemble, grid and experiment metadata.
-        Must be given even when it is not used (``h_type`` is "geopotential" and ``h_reference``
-        is "ground").
+        ``data``, paired by the same time, ensemble, grid and experiment metadata. Not used, and
+        can be None, when ``h_type`` is "geopotential" and ``h_reference`` is "ground". Required
+        otherwise. A number is not accepted: use a Field or a FieldList.
     sp: FieldList|Field
         Surface pressure (Pa). Can be a single Field or a FieldList. Paired with the columns of
         ``data`` like ``zs``.
@@ -1289,12 +1300,13 @@ def interpolate_hybrid_to_height_levels(
     ------
     ValueError
         If an input is not valid (``zs`` and ``sp`` must be a Field or a FieldList, the targets
-        must be Fields, FieldLists or 1D numeric arrays), if only one of an aux data and
-        coordinate pair is given, if a column of ``data`` has duplicate levels or more than one
-        level type, if a column of ``data`` has no, or more than one, matching column in ``t`` or
-        ``q``, matching field in ``zs``, ``sp`` or an aux input (or no matching targets), if the
-        levels of the columns do not match, if A and B cannot be determined or if ``column_keys``
-        contains a vertical key.
+        must be Fields, FieldLists or 1D numeric arrays), if ``zs`` is None while it is needed
+        (unless ``h_type`` is "geopotential" and ``h_reference`` is "ground"), if only one of an
+        aux data and coordinate pair is given, if a column of ``data`` has duplicate levels or
+        more than one level type, if a column of ``data`` has no, or more than one, matching
+        column in ``t`` or ``q``, matching field in ``zs``, ``sp`` or an aux input (or no matching
+        targets), if the levels of the columns do not match, if A and B cannot be determined or if
+        ``column_keys`` contains a vertical key.
 
     See Also
     --------
@@ -1309,7 +1321,8 @@ def interpolate_hybrid_to_height_levels(
     """
     _check_aux_pair("aux_bottom_data", aux_bottom_data, "aux_bottom_h", aux_bottom_h)
     _check_aux_pair("aux_top_data", aux_top_data, "aux_top_h", aux_top_h)
-    _check_fields(t=t, q=q, zs=zs, sp=sp)
+    _check_fields(optional=("zs",), t=t, q=q, zs=zs, sp=sp)
+    _check_zs(zs, h_type, h_reference, hybrid=True)
     target_h = _check_target(target_h, "target_h")
 
     if h_reference == "ground":
@@ -1401,10 +1414,10 @@ def interpolate_pressure_to_height_levels(
         it is used for every column of ``data``, otherwise each column of ``data`` is paired with
         the column of ``z`` with the same time, ensemble, grid and experiment metadata.
     zs: FieldList|Field|None, optional
-        Surface geopotential (m2/s2). Can be a single Field or a FieldList. A single field is
-        used for every column of ``data``. Otherwise it must have exactly one field for each
-        column of ``data``, paired by the same time, ensemble, grid and experiment metadata.
-        Only used when ``h_reference`` is "ground".
+        Surface geopotential (m2/s2). Can be a number, a single Field or a FieldList. A single
+        field is used for every column of ``data``. Otherwise it must have exactly one field for
+        each column of ``data``, paired by the same time, ensemble, grid and experiment metadata.
+        Only used, and therefore required (cannot be None), when ``h_reference`` is "ground".
     h_type: {"geometric", "geopotential"}, default="geometric"
         Type of height to compute. Default is ``"geometric"``. Possible values:
 
@@ -1459,11 +1472,12 @@ def interpolate_pressure_to_height_levels(
     ------
     ValueError
         If an input is not valid (``z`` must be a Field or a FieldList, the targets must be
-        Fields, FieldLists or 1D numeric arrays), if only one of an aux data and coordinate pair
-        is given, if a column of ``data`` has duplicate levels or more than one level type, if a
-        column of ``data`` has no, or more than one, matching column in ``z``, matching field in
-        ``zs`` or an aux input (or no matching targets), if the levels of the columns do not
-        match or if ``column_keys`` contains a vertical key.
+        Fields, FieldLists or 1D numeric arrays), if ``zs`` is None while ``h_reference`` is
+        "ground", if only one of an aux data and coordinate pair is given, if a column of
+        ``data`` has duplicate levels or more than one level type, if a column of ``data`` has
+        no, or more than one, matching column in ``z``, matching field in ``zs`` or an aux input
+        (or no matching targets), if the levels of the columns do not match or if ``column_keys``
+        contains a vertical key.
 
     See Also
     --------
@@ -1478,6 +1492,7 @@ def interpolate_pressure_to_height_levels(
     _check_aux_pair("aux_bottom_data", aux_bottom_data, "aux_bottom_h", aux_bottom_h)
     _check_aux_pair("aux_top_data", aux_top_data, "aux_top_h", aux_top_h)
     _check_fields(z=z)
+    _check_zs(zs, h_type, h_reference, hybrid=False)
     target_h = _check_target(target_h, "target_h")
 
     if h_reference == "ground":

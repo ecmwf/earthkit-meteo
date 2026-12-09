@@ -603,6 +603,92 @@ def test_high_level_vertical_profile_signatures():
 
 
 # -----------------------------------------------------------------------------
+# zs=None: accepted where the computation does not use it, an error where it does
+# -----------------------------------------------------------------------------
+
+# the position of zs in the arguments the CASES build for each function
+ZS_POSITION = {
+    "height_on_hybrid_levels": 2,
+    "interpolate_hybrid_to_height_levels": 4,
+    "interpolate_pressure_to_height_levels": 3,
+}
+
+# all the (h_type, h_reference) combinations
+H_COMBINATIONS = [
+    ("geometric", "ground"),
+    ("geometric", "sea"),
+    ("geopotential", "ground"),
+    ("geopotential", "sea"),
+]
+
+# the combinations that do not use zs: the hybrid functions do not need the surface
+# geopotential for the geopotential height above the ground, the pressure level function does
+# not need it at all above the sea level
+ZS_UNUSED = {
+    "height_on_hybrid_levels": [("geopotential", "ground")],
+    "interpolate_hybrid_to_height_levels": [("geopotential", "ground")],
+    "interpolate_pressure_to_height_levels": [("geometric", "sea"), ("geopotential", "sea")],
+}
+
+# the message of every implementation when zs is needed
+_ZS_HYBRID = '"zs" must be provided unless "h_type" is "geopotential" and "h_reference" is "ground"'
+_ZS_PRESSURE = '"zs" must be provided when "h_reference" is "ground"'
+ZS_REQUIRED = {
+    "height_on_hybrid_levels": _ZS_HYBRID,
+    "interpolate_hybrid_to_height_levels": _ZS_HYBRID,
+    "interpolate_pressure_to_height_levels": _ZS_PRESSURE,
+}
+
+
+def _zs_case(name, backend):
+    """The function, its arguments, the keywords without the height options and the position of zs."""
+    args, kwargs = CASES[name](_Form(backend))
+    kwargs = {k: v for k, v in kwargs.items() if k not in ["h_type", "h_reference"]}
+    return getattr(vertical_high_level, name), args, kwargs, ZS_POSITION[name]
+
+
+def _without_zs(args, i):
+    return args[:i] + (None,) + args[i + 1 :]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("name", sorted(ZS_POSITION))
+def test_high_level_zs_none_where_unused(name, backend):
+    """zs=None is accepted where zs is not used, and does not change the result."""
+    _skip_if_not_installed(backend)
+    func, args, kwargs, i = _zs_case(name, backend)
+
+    for h_type, h_reference in ZS_UNUSED[name]:
+        kw = dict(kwargs, h_type=h_type, h_reference=h_reference)
+        ref = func(*args, **kw)
+        res = func(*_without_zs(args, i), **kw)
+        assert _n_finite(res) > 0
+        _assert_same(res, ref, backend)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("name", sorted(ZS_POSITION))
+def test_high_level_zs_none_where_needed(name, backend):
+    """zs=None raises the same ValueError on every implementation where zs is used."""
+    _skip_if_not_installed(backend)
+    func, args, kwargs, i = _zs_case(name, backend)
+
+    for h_type, h_reference in H_COMBINATIONS:
+        if (h_type, h_reference) in ZS_UNUSED[name]:
+            continue
+        kw = dict(kwargs, h_type=h_type, h_reference=h_reference)
+        with pytest.raises(ValueError, match=ZS_REQUIRED[name]):
+            func(*_without_zs(args, i), **kw)
+
+
+def test_high_level_interpolate_pressure_to_height_levels_zs_none_default():
+    """The default h_reference is "ground", where zs is required: the default zs=None is an error."""
+    func, args, kwargs, i = _zs_case("interpolate_pressure_to_height_levels", "array")
+    with pytest.raises(ValueError, match=ZS_REQUIRED["interpolate_pressure_to_height_levels"]):
+        func(*args[:i], **kwargs)
+
+
+# -----------------------------------------------------------------------------
 # the deprecated za argument of interpolate_hybrid_to_height_levels
 # -----------------------------------------------------------------------------
 
@@ -649,7 +735,7 @@ def test_high_level_interpolate_hybrid_to_height_levels_zs_does_not_warn(backend
         assert [str(w.message) for w in record if "za" in str(w.message)] == []
 
 
-@pytest.mark.parametrize("backend", ["array", "xarray"])  # the FieldList implementation requires zs
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_high_level_interpolate_hybrid_to_height_levels_za_none(backend):
     # zs=None is valid (h_type="geopotential" and h_reference="ground"), so it is for za
     _skip_if_not_installed(backend)

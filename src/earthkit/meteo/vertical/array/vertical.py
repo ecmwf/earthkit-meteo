@@ -1156,10 +1156,40 @@ def _check_h_type(h_type: str) -> None:
         raise ValueError(f"Unknown {h_type=}. Use 'geometric' or 'geopotential'.")
 
 
+def _zs_not_needed(h_type: str, h_reference: str, *, hybrid: bool) -> bool:
+    """Whether the surface geopotential is unused for this type and reference of height.
+
+    ``hybrid`` selects the function family: a hybrid computation never needs ``zs`` to compute
+    the geopotential height above the ground, a pressure level one never needs it above the sea.
+    """
+    if hybrid:
+        return (h_type, h_reference) == ("geopotential", "ground")
+    return h_reference == "sea"
+
+
+def _check_zs(zs: Any, h_type: str, h_reference: str, *, hybrid: bool) -> None:
+    """Check that a missing surface geopotential is the one the computation can do without.
+
+    ``zs`` can be None only when ``_zs_not_needed`` is True. The xarray and FieldList
+    implementations apply the same rule, with the same messages. An unknown ``h_type`` or
+    ``h_reference`` is not reported here: the functions validate it themselves, with a more
+    useful message, and never use ``zs`` before doing so.
+    """
+    if zs is not None:
+        return
+    if h_type not in ["geometric", "geopotential"] or h_reference not in ["ground", "sea"]:
+        return
+    if _zs_not_needed(h_type, h_reference, hybrid=hybrid):
+        return
+    if hybrid:
+        raise ValueError('"zs" must be provided unless "h_type" is "geopotential" and "h_reference" is "ground".')
+    raise ValueError('"zs" must be provided when "h_reference" is "ground".')
+
+
 def height_on_hybrid_levels(
     t: ArrayLike,
     q: ArrayLike,
-    zs: ArrayLike,
+    zs: ArrayLike | None,
     sp: ArrayLike,
     A: ArrayLike,
     B: ArrayLike,
@@ -1184,9 +1214,9 @@ def height_on_hybrid_levels(
     q : ArrayLike
         Specific humidity on hybrid full-levels (kg/kg). Must have the
         same shape, level range and order as ``t``.
-    zs : ArrayLike
-        Surface geopotential (m2/s2). Not used  when ``h_type`` is "geopotential" and
-        ``h_reference`` is "ground".
+    zs : ArrayLike|None
+        Surface geopotential (m2/s2). Not used, and can be None, when ``h_type`` is
+        "geopotential" and ``h_reference`` is "ground". Required otherwise.
     sp : ArrayLike
         Surface pressure (Pa).
     A : ArrayLike
@@ -1233,6 +1263,9 @@ def height_on_hybrid_levels(
         If ``h_type`` is not "geometric" or "geopotential".
     ValueError
         If ``h_reference`` is not "ground" or "sea".
+    ValueError
+        If ``zs`` is None while it is needed: unless ``h_type`` is "geopotential" and
+        ``h_reference`` is "ground".
 
 
     See Also
@@ -1264,6 +1297,7 @@ def height_on_hybrid_levels(
         raise ValueError(f"Unknown '{h_reference=}'. Use 'sea' or 'ground'.")
 
     _check_h_type(h_type)
+    _check_zs(zs, h_type, h_reference, hybrid=True)
 
     z_thickness = relative_geopotential_thickness_on_hybrid_levels(
         t, q, sp, A, B, alpha_top=alpha_top, vertical_dim=vertical_dim
@@ -1474,7 +1508,7 @@ def interpolate_hybrid_to_height_levels(
     target_h: ArrayLike,
     t: ArrayLike,
     q: ArrayLike,
-    zs: ArrayLike,
+    zs: ArrayLike | None,
     sp: ArrayLike,
     A: ArrayLike,
     B: ArrayLike,
@@ -1516,10 +1550,11 @@ def interpolate_hybrid_to_height_levels(
     q : ArrayLike
         Specific humidity on hybrid full-levels (kg/kg). Must have the
         same shape, level range and order as ``t``.
-    zs : ArrayLike
+    zs : ArrayLike|None
         Surface geopotential (m2/s2). The shape
-        must be compatible with the non-vertical dimensions of ``t`` and ``q``.
-        Not used  when ``h_type`` is "geopotential" and ``h_reference`` is "ground".
+        must be compatible with the non-vertical dimensions of ``t`` and ``q``. Not used, and can
+        be None, when ``h_type`` is "geopotential" and ``h_reference`` is "ground". Required
+        otherwise.
     sp : ArrayLike
         Surface pressure (Pa). The shape must be compatible with the non-vertical
         dimensions of ``data``.
@@ -1594,6 +1629,9 @@ def interpolate_hybrid_to_height_levels(
         If the first dimension of ``data`` and that of ``target_h`` do not match.
     ValueError
         If ``h_type`` is not "geometric" or "geopotential".
+    ValueError
+        If ``zs`` is None while it is needed: unless ``h_type`` is "geopotential" and
+        ``h_reference`` is "ground".
 
     See Also
     --------
@@ -1676,7 +1714,8 @@ def interpolate_pressure_to_height_levels(
         Geopotential (m2/s2) on the same pressure levels as ``data``.
     zs : ArrayLike|None
         Surface geopotential (m2/s2). The shape must be compatible with the non-vertical
-        dimensions of ``data`` and ``z``. Only used when and ``h_reference`` is "ground".
+        dimensions of ``data`` and ``z``. Only used, and therefore required (cannot be None),
+        when ``h_reference`` is "ground".
     h_type : {"geometric", "geopotential"}, default="geometric"
         Type of height to compute. Possible values are:
 
@@ -1736,6 +1775,8 @@ def interpolate_pressure_to_height_levels(
         If the first dimension of ``data`` and that of ``target_h`` do not match.
     ValueError
         If ``h_type`` is not "geometric" or "geopotential".
+    ValueError
+        If ``zs`` is None while ``h_reference`` is "ground".
 
 
     See Also
@@ -1749,6 +1790,7 @@ def interpolate_pressure_to_height_levels(
 
     """
     _check_h_type(h_type)
+    _check_zs(zs, h_type, h_reference, hybrid=False)
 
     if h_reference == "ground":
         # the surface field is broadcast to the horizontal shape of the profiles and

@@ -29,6 +29,7 @@ from earthkit.utils.parameters import PARAMS
 from earthkit.meteo.utils.decorators import xarray_ufunc
 
 from .. import array
+from ..array.vertical import _check_zs
 from ._wrap import Arg, apply_vertical, check_vertical_dim, profile_arg, single_level_args, temporary_dim
 
 __all__ = [
@@ -602,7 +603,8 @@ def height_on_hybrid_levels(
     A, B = _coefficients(A, B)
     args = _profile_args(t, vertical_dim, q=q)
     # zs is not used by the array function for the geopotential height above the ground
-    if zs is None and (h_type, h_reference) == ("geopotential", "ground"):
+    _check_zs(zs, h_type, h_reference, hybrid=True)
+    if zs is None:
         surface, fixed = _surface_args(t, vertical_dim, sp=sp)
         fixed["zs"] = None
     else:
