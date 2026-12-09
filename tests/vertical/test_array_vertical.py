@@ -243,3 +243,41 @@ def test_array_hybrid_surface_wrong_size():
     with pytest.raises(ValueError):
         # (3, 2) is not broadcastable to the horizontal shape (2, 3)
         vertical_array.relative_geopotential_thickness_on_hybrid_levels(t, q, sp.T, A, B)
+
+
+# --- h_type validation in the array entry points taking it ---
+
+
+BAD_H_TYPES = ["geometrical", "GeoMetric", "geopotential_height", "", "sea"]
+
+
+@pytest.mark.parametrize("h_type", BAD_H_TYPES)
+def test_array_height_on_hybrid_levels_bad_h_type(h_type):
+    t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+    with pytest.raises(ValueError, match="h_type"):
+        vertical_array.height_on_hybrid_levels(t, q, zs, sp, A, B, h_type=h_type)
+
+
+@pytest.mark.parametrize("h_type", BAD_H_TYPES)
+def test_array_interpolate_hybrid_to_height_levels_bad_h_type(h_type):
+    t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+    with pytest.raises(ValueError, match="h_type"):
+        vertical_array.interpolate_hybrid_to_height_levels(t, [500.0, 1500.0], t, q, zs, sp, A, B, h_type=h_type)
+
+
+@pytest.mark.parametrize("h_type", BAD_H_TYPES)
+def test_array_interpolate_pressure_to_height_levels_bad_h_type(h_type):
+    nlev = 5
+    data = np.linspace(300.0, 240.0, nlev).reshape(nlev, 1)
+    z = np.linspace(1000.0, 50000.0, nlev).reshape(nlev, 1)  # geopotential (m2/s2)
+    with pytest.raises(ValueError, match="h_type"):
+        vertical_array.interpolate_pressure_to_height_levels(data, [1000.0], z, zs=0.0, h_type=h_type)
+
+
+def test_array_hybrid_height_valid_h_types_do_not_raise():
+    # the two documented values must keep working (regression guard for the validation)
+    t, q, zs, sp, A, B = _hybrid_inputs(2, slice(-50, None))
+    for h_type in ["geometric", "geopotential"]:
+        for h_reference in ["ground", "sea"]:
+            h = vertical_array.height_on_hybrid_levels(t, q, zs, sp, A, B, h_type=h_type, h_reference=h_reference)
+            assert h.shape == t.shape

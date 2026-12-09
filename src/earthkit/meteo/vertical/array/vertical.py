@@ -620,6 +620,19 @@ def pressure_on_hybrid_levels(
         - :math:`A_{k+1/2}` and :math:`B_{k+1/2}` are the A- and B-coefficients defining
           the model levels.
 
+    The input (``A``, ``B``) and the output arrays are ordered from the top of the
+    atmosphere towards the surface: index 0 of the vertical axis corresponds to the
+    smallest level number (model top) and the last index to the bottom-most level
+    (surface). This ordering is not checked.
+
+    The level definition is expected to give physically valid pressures: the half-level
+    pressures :math:`p_{k+1/2} = A_{k+1/2} + p_s B_{k+1/2}` must increase with the level
+    number. This is not checked either. When it is violated (e.g. mismatched ``A`` and
+    ``B`` coefficients, unrealistically low ``sp`` or masked/missing values) the
+    logarithms defining ``delta`` and ``alpha`` are undefined and these outputs,
+    together with every quantity derived from them (thicknesses, heights,
+    geopotentials), become NaN or inf.
+
     For more details see [IFS-CY49R1-Dynamics]_ Chapter 2, Section 2.2.1.
 
 
@@ -835,6 +848,11 @@ def _compute_relative_geopotential_thickness_on_hybrid_levels(
     -----
     ``alpha`` and ``delta`` can be calculated using :func:`pressure_on_hybrid_levels`.
 
+    The levels are ordered from the top of the atmosphere towards the surface: index 0
+    of the vertical axis is the top (smallest level number) and the last index is the
+    surface (bottom-most level). This ordering is not checked, and half-level pressures
+    that do not increase with the level number propagate as NaN or inf.
+
     The computations are described in [IFS-CY49R1-Dynamics]_ Chapter 2, Section 2.2.1.
 
 
@@ -911,6 +929,12 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
     Notes
     -----
     ``alpha`` and ``delta`` can be calculated using :func:`pressure_on_hybrid_levels`.
+
+    The levels are ordered from the top of the atmosphere towards the surface: index 0
+    of the vertical axis is the top (smallest level number) and the last index is the
+    surface (bottom-most level). This ordering is not checked, and half-level pressures
+    that do not increase with the level number propagate as NaN or inf.
+
     The computations are described in [IFS-CY49R1-Dynamics]_ Chapter 2, Section 2.2.1.
 
 
@@ -1004,6 +1028,11 @@ def relative_geopotential_thickness_on_hybrid_levels(
     - then the geopotential thickness is calculated with hydrostatic integration using
       :func:`relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta` See
       [IFS-CY49R1-Dynamics]_ Chapter 2, Section 2.2.1. for details.
+
+    The levels are ordered from the top of the atmosphere towards the surface: index 0
+    of the vertical axis is the top (smallest level number) and the last index is the
+    surface (bottom-most level). This ordering is not checked, and half-level pressures
+    that do not increase with the level number propagate as NaN or inf.
 
 
     Examples
@@ -1103,6 +1132,11 @@ def geopotential_on_hybrid_levels(
 
     Notes
     -----
+    The levels are ordered from the top of the atmosphere towards the surface: index 0
+    of the vertical axis is the top (smallest level number) and the last index is the
+    surface (bottom-most level). This ordering is not checked, and half-level pressures
+    that do not increase with the level number propagate as NaN or inf.
+
     The computations are described in [IFS-CY49R1-Dynamics]_ Chapter 2, Section 2.2.1.
 
 
@@ -1114,6 +1148,12 @@ def geopotential_on_hybrid_levels(
     z = relative_geopotential_thickness_on_hybrid_levels(t, q, sp, A, B, vertical_dim=vertical_dim, alpha_top=alpha_top)
     xp = array_namespace(z, zs)
     return z + _surface_on_profile(zs, z.shape, vertical_dim, xp)
+
+
+def _check_h_type(h_type: str) -> None:
+    """Validate the ``h_type`` option, raising ValueError for unknown values."""
+    if h_type not in ["geometric", "geopotential"]:
+        raise ValueError(f"Unknown {h_type=}. Use 'geometric' or 'geopotential'.")
 
 
 def height_on_hybrid_levels(
@@ -1187,6 +1227,13 @@ def height_on_hybrid_levels(
         ("geometric" or "geopotential"). The axis corresponding to the vertical
         coordinate (hybrid levels) is defined by the ``vertical_dim`` parameter.
 
+    Raises
+    ------
+    ValueError
+        If ``h_type`` is not "geometric" or "geopotential".
+    ValueError
+        If ``h_reference`` is not "ground" or "sea".
+
 
     See Also
     --------
@@ -1203,6 +1250,11 @@ def height_on_hybrid_levels(
     level definition (``A``, ``B``  and ``sp``). The
     computations are described in [IFS-CY49R1-Dynamics]_ Chapter 2, Section 2.2.1.
 
+    The levels are ordered from the top of the atmosphere towards the surface: index 0
+    of the vertical axis is the top (smallest level number) and the last index is the
+    surface (bottom-most level). This ordering is not checked, and half-level pressures
+    that do not increase with the level number propagate as NaN or inf.
+
     Examples
     --------
     - :ref:`/tutorials/vertical/hybrid_levels_array.ipynb`
@@ -1210,6 +1262,8 @@ def height_on_hybrid_levels(
     """
     if h_reference not in ["sea", "ground"]:
         raise ValueError(f"Unknown '{h_reference=}'. Use 'sea' or 'ground'.")
+
+    _check_h_type(h_type)
 
     z_thickness = relative_geopotential_thickness_on_hybrid_levels(
         t, q, sp, A, B, alpha_top=alpha_top, vertical_dim=vertical_dim
@@ -1369,10 +1423,17 @@ def interpolate_hybrid_to_pressure_levels(
     ValueError
         If the first dimension of ``data`` and that of ``target_p`` do not match.
 
-
     See Also
     --------
     interpolate_monotonic
+
+    Notes
+    -----
+    The hybrid levels of ``data`` are ordered from the top of the atmosphere towards
+    the surface: index 0 of the vertical axis is the top (smallest level number) and
+    the last index is the surface (bottom-most level). This ordering is not checked,
+    and half-level pressures that do not increase with the level number propagate as
+    NaN or inf.
 
 
     Examples
@@ -1417,8 +1478,8 @@ def interpolate_hybrid_to_height_levels(
     sp: ArrayLike,
     A: ArrayLike,
     B: ArrayLike,
-    alpha_top: str = "ifs",
-    h_type: str = "geometric",
+    alpha_top: Literal["ifs", "arpege"] = "ifs",
+    h_type: Literal["geometric", "geopotential"] = "geometric",
     h_reference: str = "ground",
     interpolation: str = "linear",
     aux_bottom_data: ArrayLike | None = None,
@@ -1470,11 +1531,11 @@ def interpolate_hybrid_to_height_levels(
         B-coefficients defining the hybrid levels. Must contain all the half-levels
         in ascending order with respect to the model level number. Must have the same
         size as ``A``. See :func:`hybrid_level_parameters` for details.
-    alpha_top : str
+    alpha_top : {"ifs", "arpege"}, default="ifs"
         Option to initialise the alpha parameters (for details see below) on the top of the
         model atmosphere (first half-level in the vertical coordinate system). See
         :func:`pressure_on_hybrid_levels` for details.
-    h_type : str
+    h_type : {"geometric", "geopotential"}, default="geometric"
         Type of height to compute. Default is "geometric".  Possible values are:
 
         - "geometric": geometric height (m) with respect to ``h_reference``
@@ -1531,11 +1592,20 @@ def interpolate_hybrid_to_height_levels(
         If ``data`` has less than two levels.
     ValueError
         If the first dimension of ``data`` and that of ``target_h`` do not match.
-
+    ValueError
+        If ``h_type`` is not "geometric" or "geopotential".
 
     See Also
     --------
     interpolate_monotonic
+
+    Notes
+    -----
+    The hybrid levels of ``data``, ``t`` and ``q`` are ordered from the top of the
+    atmosphere towards the surface: index 0 of the vertical axis is the top (smallest
+    level number) and the last index is the surface (bottom-most level). This ordering
+    is not checked, and half-level pressures that do not increase with the level number
+    propagate as NaN or inf.
 
 
     Examples
@@ -1543,6 +1613,8 @@ def interpolate_hybrid_to_height_levels(
     - :ref:`/tutorials/vertical/interpolate_hybrid_to_hl_array.ipynb`
 
     """
+    _check_h_type(h_type)
+
     h = height_on_hybrid_levels(
         t,
         q,
@@ -1662,6 +1734,8 @@ def interpolate_pressure_to_height_levels(
         If ``data`` has less than two levels.
     ValueError
         If the first dimension of ``data`` and that of ``target_h`` do not match.
+    ValueError
+        If ``h_type`` is not "geometric" or "geopotential".
 
 
     See Also
@@ -1674,6 +1748,8 @@ def interpolate_pressure_to_height_levels(
     - :ref:`/tutorials/vertical/interpolate_pl_to_hl_array.ipynb`
 
     """
+    _check_h_type(h_type)
+
     if h_reference == "ground":
         # the surface field is broadcast to the horizontal shape of the profiles and
         # gets a length-1 axis at vertical_dim
