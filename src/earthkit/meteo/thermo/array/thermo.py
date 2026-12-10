@@ -763,6 +763,48 @@ def dewpoint_from_specific_humidity(q: ArrayLike, p: ArrayLike) -> ArrayLike:
     return temperature_from_saturation_vapour_pressure(vapour_pressure_from_specific_humidity(q, p))
 
 
+def dewpoint_from_mixing_ratio(w: ArrayLike, p: ArrayLike) -> ArrayLike:
+    r"""Compute the dewpoint temperature from mixing ratio.
+
+    .. versionadded:: 1.4.0
+
+    Parameters
+    ----------
+    w: array-like
+        Mixing ratio (kg/kg)
+    p: array-like
+        Pressure (Pa)
+
+    Returns
+    -------
+    array-like
+        Dewpoint temperature (K). For zero ``w`` values returns nan.
+
+
+    The computation starts with determining the saturation vapour pressure over
+    water at the dewpoint temperature:
+
+    .. math::
+
+        e_{wsat}(td) = e(w, p)
+
+    where:
+
+        * :math:`e` is the vapour pressure (see :func:`vapour_pressure_from_mixing_ratio`)
+        * :math:`e_{wsat}` is the :func:`saturation_vapour_pressure` over water
+        * :math:`td` is the dewpoint
+
+    Then :math:`td` is computed from :math:`e_{wsat}(td)` by inverting the equations
+    used in :func:`saturation_vapour_pressure`. This is the inverse of
+    :func:`mixing_ratio_from_dewpoint`.
+
+    For a fixed ``w`` and a range of ``p`` the result is the saturation mixing ratio
+    line (isohume) of thermodynamic diagrams.
+
+    """
+    return temperature_from_saturation_vapour_pressure(vapour_pressure_from_mixing_ratio(w, p))
+
+
 def virtual_temperature(t: ArrayLike, q: ArrayLike) -> ArrayLike:
     r"""Compute the virtual temperature from temperature and specific humidity.
 
@@ -1080,24 +1122,80 @@ class _EptComp:
         b = [1.0, -3.552497, 3.781782, -0.6899655, -0.5929340]
         return ept - xp.exp(xp.polyval(x, a) / xp.polyval(x, b))
 
+    # The Stipanuk iteration starts at T0 - 20 K and takes 12 halving steps from
+    # 60 K, so it can only reach temperatures within STIPANUK_REACH of its start.
+    STIPANUK_START = constants.T0 - 20
+    STIPANUK_N_ITER = 12
+    STIPANUK_DT = 120.0
+    STIPANUK_REACH = STIPANUK_DT * (1.0 - 0.5**STIPANUK_N_ITER)
+
+    # Temperature bracket (K) of the fallback bisection used where the solution
+    # is beyond the reach of the Stipanuk iteration. It has to cover the cold
+    # upper part of the moist adiabats drawn on thermodynamic diagrams (e.g.
+    # about 76 K at 20 hPa on the -40 C moist adiabat) as well as very hot and
+    # humid conditions. When the solution is outside the bracket nan is returned.
+    T_MIN_MA = 50.0
+    T_MAX_MA = 420.0
+    # Number of bisection steps: (T_MAX_MA - T_MIN_MA) / 2**24 < 3e-5 K
+    N_ITER_MA = 24
+
     def compute_t_on_ma_stipanuk(self, ept, p):
         xp = array_namespace(ept, p)
         ept = xp.asarray(ept)
         p = xp.asarray(p)
 
         shape = xp.broadcast_shapes(ept.shape, p.shape)
-        t = xp.full(shape, constants.T0 - 20, dtype=ept.dtype, device=xp.device(ept))
-        max_iter = 12
-        dt = 120.0
+        t = xp.full(shape, self.STIPANUK_START, dtype=ept.dtype, device=xp.device(ept))
+        dt = self.STIPANUK_DT
 
-        for _ in range(max_iter):
+        for _ in range(self.STIPANUK_N_ITER):
             ths = _ThermoState(t=t, p=p)
             dt /= 2.0
             t += xp.sign(ept * xp.exp(self._G_sat(ths, scale=-1.0)) - self._th_sat(ths)) * dt
-        # ths.t = t
-        # return ept - self._th_sat(ths) * np.exp(self._G_sat(ths))
+
+        # Where every step went the same way the solution is beyond the reach of
+        # the iteration (e.g. the cold upper part of the moist adiabats) and the
+        # result is clamped. Those values are recomputed with a bisection over a
+        # wider bracket. The smallest step is about 0.03 K, so a tolerance of
+        # 1e-3 K only selects the clamped values. A nan from the iteration (the
+        # saturation vapour pressure is >= p at the probed temperatures, e.g. for
+        # p below about 1 hPa) is also recomputed, unless the inputs are nan.
+        # The bisection only runs on the selected values.
+        tol = 1e-3
+        clamped = (t < self.STIPANUK_START - self.STIPANUK_REACH + tol) | (
+            t > self.STIPANUK_START + self.STIPANUK_REACH - tol
+        )
+        bad_t = xp.isnan(t) & ~xp.isnan(xp.broadcast_to(ept, shape)) & ~xp.isnan(xp.broadcast_to(p, shape))
+        redo = clamped | bad_t
+        if xp.any(redo):
+            ept_b = xp.broadcast_to(ept, shape)
+            p_b = xp.broadcast_to(p, shape)
+            t[redo] = self._t_on_ma_bisect(ept_b[redo], p_b[redo], xp)
 
         return t
+
+    def _t_on_ma_bisect(self, ept, p, xp):
+        shape = ept.shape
+        lo = xp.full(shape, self.T_MIN_MA, dtype=ept.dtype, device=xp.device(ept))
+        hi = xp.full(shape, self.T_MAX_MA, dtype=ept.dtype, device=xp.device(ept))
+
+        for _ in range(self.N_ITER_MA):
+            t = 0.5 * (lo + hi)
+            ths = _ThermoState(t=t, p=p)
+            # Positive when the saturated parcel at t is colder than the moist
+            # adiabat defined by ept. A NaN means the saturation vapour pressure
+            # exceeds p, i.e. t is far too warm, so it is treated as negative.
+            d = ept * xp.exp(self._G_sat(ths, scale=-1.0)) - self._th_sat(ths)
+            warmer = d > 0
+            lo = xp.where(warmer, t, lo)
+            hi = xp.where(warmer, hi, t)
+
+        t = 0.5 * (lo + hi)
+        # The solution is outside the bracket if the bisection converged onto one
+        # of its ends.
+        tol = 1e-3
+        outside = (t < self.T_MIN_MA + tol) | (t > self.T_MAX_MA - tol)
+        return xp.where(outside, xp.asarray(xp.nan, dtype=t.dtype, device=xp.device(t)), t)
 
     def compute_t_on_ma_davies(self, ept, p):
         xp = array_namespace(ept, p)
@@ -1186,6 +1284,18 @@ class _EptCompIfs(_EptComp):
 
     def is_mixing_ratio_based(self):
         return False
+
+    def compute_wbpt(self, ept):
+        xp = array_namespace(ept)
+        t0 = 273.16
+        x = ept / t0
+        # Davies-Jones (2008) Eq (3.8) with the coefficients refitted to the IFS
+        # equivalent potential temperature (issue 232). The fit is valid for
+        # theta-w about -70 .. +55 degC with a max error of about 0.04 K
+        # against the exact solution (the "newton" method) in -40 .. +40 degC.
+        a = [6.0904145536638055, -17.392501234747346, 12.263421054764812, 3.8185883578792397, -4.806272830221761]
+        b = [1.0, -3.3895337568994055, 3.425322743484435, -0.5114885199723536, -0.5390661911083696]
+        return ept - xp.exp(xp.polyval(x, a) / xp.polyval(x, b))
 
     def _ept(self, ths):
         xp = ths.ns
@@ -1552,7 +1662,9 @@ def temperature_on_moist_adiabat(
         Specifies the iteration method along the moist adiabat to find the temperature
         for the given ``p`` pressure. The possible values are as follows:
 
-        * "bisect": a bisection method is used as defined in [Stipanuk1973]_
+        * "bisect": a bisection method is used as defined in [Stipanuk1973]_.
+          The temperature is searched within the 50-420 K range and nan is returned
+          where the solution lies outside this range.
         * "newton": Newtons's method is used as defined by Eq (2.6) in [DaviesJones2008]_.
           For extremely hot and humid conditions (``ept`` > 800 K) depending on
           ``ept_method`` the computation might not be carried out
@@ -1564,6 +1676,12 @@ def temperature_on_moist_adiabat(
     number or array-like
         Temperature on the moist adiabat (K). For values where the computation cannot
         be carried out nan is returned.
+
+        At very low temperatures (e.g. the upper part of the moist adiabats on
+        thermodynamic diagrams) the saturation vapour pressure formula is extrapolated
+        far below its range of validity and becomes negligible (e.g. ~4e-23 Pa at 76 K).
+        The moist adiabat is then numerically the same as the dry adiabat. This is adequate
+        for drawing diagram lines but is not physically meaningful.
 
     """
     cm = _EptComp.make(ept_method)
@@ -1693,7 +1811,8 @@ def wet_bulb_potential_temperature_from_dewpoint(
         Specifies the method to find the temperature along the moist adiabat defined
         by the equivalent potential temperature. The possible values are as follows:
 
-        * "direct": the rational formula defined by Eq (3.8) in [DaviesJones2008]_ is used
+        * "direct": the rational formula defined by Eq (3.8) in [DaviesJones2008]_ is used. For ``ept_method`` = "ifs"
+          the coefficients of the formula were refitted to the IFS equivalent potential temperature.
         * "bisect": :func:`temperature_on_moist_adiabat` with ``t_method`` = "bisect" is used
         * "newton": :func:`temperature_on_moist_adiabat` with ``t_method`` = "newton" is used
 
@@ -1743,7 +1862,8 @@ def wet_bulb_potential_temperature_from_specific_humidity(
         Specifies the method to find the temperature along the moist adiabat
         defined by the equivalent potential temperature. The possible values are as follows:
 
-        * "direct": the rational formula defined by Eq (3.8) in [DaviesJones2008]_ is used
+        * "direct": the rational formula defined by Eq (3.8) in [DaviesJones2008]_ is used. For ``ept_method`` = "ifs"
+          the coefficients of the formula were refitted to the IFS equivalent potential temperature.
         * "bisect": :func:`temperature_on_moist_adiabat` with ``t_method`` = "bisect" is used
         * "newton": :func:`temperature_on_moist_adiabat` with ``t_method`` = "newton" is used
 

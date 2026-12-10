@@ -13,12 +13,12 @@ from typing import Literal
 
 import numpy as np
 from earthkit.data import Field, FieldList  # type: ignore[import]
+from earthkit.utils.parameters import PARAMS
 from numpy.typing import ArrayLike
 
 from earthkit.meteo import constants
 from earthkit.meteo.utils.decorators import fieldlist_ufunc
 from earthkit.meteo.utils.fieldlist import get_hybrid_level_parameters
-from earthkit.meteo.utils.param import FIELD_PARAMS
 
 from .. import array
 
@@ -50,7 +50,7 @@ def geopotential_height_from_geopotential(
     where :math:`g` is the gravitational acceleration on the surface of
     the Earth (see :py:attr:`earthkit.meteo.constants.g`).
     """
-    fieldlist_ufunc_kwargs = {"default_variable": "geopotential_height"}
+    fieldlist_ufunc_kwargs = {"default_parameter": "geopotential_height"}
 
     return fieldlist_ufunc(
         array.geopotential_height_from_geopotential, z, fieldlist_ufunc_kwargs=fieldlist_ufunc_kwargs
@@ -84,7 +84,7 @@ def geopotential_from_geopotential_height(
     where :math:`g` is the gravitational acceleration on the surface of
     the Earth (see :py:attr:`earthkit.meteo.constants.g`).
     """
-    fieldlist_ufunc_kwargs = {"default_variable": "geopotential"}
+    fieldlist_ufunc_kwargs = {"default_parameter": "geopotential"}
 
     return fieldlist_ufunc(
         array.geopotential_from_geopotential_height, gh, fieldlist_ufunc_kwargs=fieldlist_ufunc_kwargs
@@ -121,7 +121,7 @@ def geopotential_height_from_geometric_height(
     where :math:`R_{earth}` is the average radius of the Earth
     (see :py:attr:`earthkit.meteo.constants.R_earth`).
     """
-    fieldlist_ufunc_kwargs = {"default_variable": "geopotential_height"}
+    fieldlist_ufunc_kwargs = {"default_parameter": "geopotential_height"}
 
     return fieldlist_ufunc(
         array.geopotential_height_from_geometric_height,
@@ -165,7 +165,7 @@ def geopotential_from_geometric_height(
         * :math:`g` is the gravitational acceleration on the surface of
           the Earth (see :py:attr:`earthkit.meteo.constants.g`)
     """
-    fieldlist_ufunc_kwargs = {"default_variable": "geopotential"}
+    fieldlist_ufunc_kwargs = {"default_parameter": "geopotential"}
 
     return fieldlist_ufunc(
         array.geopotential_from_geometric_height,
@@ -205,7 +205,7 @@ def geometric_height_from_geopotential_height(
     where :math:`R_{earth}` is the average radius of the Earth
     (see :py:attr:`earthkit.meteo.constants.R_earth`).
     """
-    fieldlist_ufunc_kwargs = {"default_variable": "geometric_height_above_sea"}
+    fieldlist_ufunc_kwargs = {"default_parameter": "geometric_height_above_sea"}
 
     return fieldlist_ufunc(
         array.geometric_height_from_geopotential_height,
@@ -249,7 +249,7 @@ def geometric_height_from_geopotential(
         * :math:`g` is the gravitational acceleration on the surface of
           the Earth (see :py:attr:`earthkit.meteo.constants.g`)
     """
-    fieldlist_ufunc_kwargs = {"default_variable": "geometric_height_above_sea"}
+    fieldlist_ufunc_kwargs = {"default_parameter": "geometric_height_above_sea"}
 
     return fieldlist_ufunc(
         array.geometric_height_from_geopotential,
@@ -382,18 +382,18 @@ def pressure_on_hybrid_levels(
     output = tuple(output)
 
     params = {
-        "full": FIELD_PARAMS.get("pressure_full_level"),
-        "half": FIELD_PARAMS.get("pressure_half_level"),
-        "delta": FIELD_PARAMS.get("hybrid_delta"),
-        "alpha": FIELD_PARAMS.get("hybrid_alpha"),
+        "full": "pressure_full_level",
+        "half": "pressure_half_level",
+        "delta": "hybrid_delta",
+        "alpha": "hybrid_alpha",
     }
 
     def _output(template, fl_values, fl_levels, name):
         for rv, rl in zip(fl_values, fl_levels):
             yield template.set(
                 values=rv,
-                parameter=params[name],
                 vertical={"level": rl, "level_type": "hybrid"},
+                **PARAMS.field_parameter_metadata(params[name]),
             )
 
     res_keys = output[:-1]  # all output types except "level"
@@ -1465,7 +1465,7 @@ def extrapolate_temperature_to_pressure_levels_below_surface(
     for the algorithm.
     """
     fieldlist_ufunc_kwargs = {
-        "default_variable": "temperature",
+        "default_parameter": "temperature",
         "vertical": _target_pressure_vertical(target_p),
     }
 
@@ -1519,7 +1519,7 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     for the algorithm.
     """
     fieldlist_ufunc_kwargs = {
-        "default_variable": "geopotential",
+        "default_parameter": "geopotential",
         "vertical": _target_pressure_vertical(target_p),
     }
 

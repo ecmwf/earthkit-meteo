@@ -23,7 +23,7 @@ classifiers = [
 ]
 dependencies = [
   "deprecation",
-  "earthkit-utils~=1.0",
+  "earthkit-utils>=1.1.0,<2",
   "numpy"
 ]
 description = "A Python library for meteorological computations"
@@ -32,13 +32,20 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 name = "earthkit-meteo"
 optional-dependencies.all = [
-  "earthkit-meteo[samples,scores,stats]"
+  "earthkit-meteo[cape,lunar,regimes,samples,scores,stats]"
+]
+optional-dependencies.cape = [
+  "scipy"
 ]
 optional-dependencies.dev = [
   "earthkit-meteo[all,docs,test]"
 ]
 optional-dependencies.docs = [
   "docutils",
+  "earthkit-data",
+  "earthkit-geo>=1",
+  "earthkit-plots",
+  "ecmwf-opendata",
   "furo",
   "ipykernel",
   "nbconvert",
@@ -59,6 +66,9 @@ optional-dependencies.gpu = [
 optional-dependencies.lunar = [
   "astropy"
 ]
+optional-dependencies.regimes = [
+  "earthkit-geo>=1"
+]
 optional-dependencies.samples = [
   "requests"
 ]
@@ -73,6 +83,7 @@ optional-dependencies.stats = [
 optional-dependencies.test = [
   "astropy",
   "earthkit-data",
+  "earthkit-geo>=1",
   "netcdf4",
   "pytest",
   "pytest-cov",
@@ -87,7 +98,9 @@ urls.Issues = "https://github.com/ecmwf/earthkit-meteo/issues"
 urls.Repository = "https://github.com/ecmwf/earthkit-meteo/"
 
 [tool.coverage]
+report.ignore_errors = true
 run.branch = "true"
+run.omit = ["*.pyx"]
 
 [tool.isort]
 profile = "black"

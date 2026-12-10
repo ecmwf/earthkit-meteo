@@ -16,9 +16,11 @@ from typing import (
     overload,
 )
 
+from earthkit.meteo import constants
 from earthkit.meteo.utils.decorators import dispatch
 
 if TYPE_CHECKING:
+    import numpy as np  # type: ignore[import]
     import xarray  # type: ignore[import]
     from earthkit.data import Field, FieldList  # type: ignore[import]
 
@@ -1663,6 +1665,93 @@ def dewpoint_from_specific_humidity(
 
 
 @overload
+def dewpoint_from_mixing_ratio(
+    w: "ArrayLike",
+    p: "ArrayLike",
+) -> "ArrayLike": ...
+
+
+@overload
+def dewpoint_from_mixing_ratio(
+    w: "xarray.DataArray",
+    p: "xarray.DataArray",
+) -> "xarray.DataArray": ...
+
+
+@overload
+def dewpoint_from_mixing_ratio(
+    w: "FieldList",
+    p: "FieldList",
+) -> "FieldList": ...
+
+
+@overload
+def dewpoint_from_mixing_ratio(
+    w: "Field",
+    p: "Field",
+) -> "Field": ...
+
+
+def dewpoint_from_mixing_ratio(
+    w: "ArrayLike" | "xarray.DataArray" | "FieldList" | "Field",
+    p: "ArrayLike" | "xarray.DataArray" | "FieldList" | "Field",
+) -> "ArrayLike" | "xarray.DataArray" | "FieldList" | "Field":
+    r"""Compute the dewpoint temperature from mixing ratio.
+
+    .. versionadded:: 1.4.0
+
+    Parameters
+    ----------
+    w: array-like | xarray.DataArray | FieldList | Field
+        Mixing ratio (kg/kg)
+    p: array-like | xarray.DataArray | FieldList | Field
+        Pressure (Pa)
+
+    Returns
+    -------
+    array-like | xarray.DataArray | FieldList | Field
+        Dewpoint temperature (K). For zero ``w`` values returns nan.
+
+
+    The computation starts with determining the saturation vapour pressure over
+    water at the dewpoint temperature:
+
+    .. math::
+
+        e_{wsat}(td) = e(w, p)
+
+    where:
+
+        * :math:`e` is the vapour pressure (see :func:`vapour_pressure_from_mixing_ratio`)
+        * :math:`e_{wsat}` is the :func:`saturation_vapour_pressure` over water
+        * :math:`td` is the dewpoint
+
+    Then :math:`td` is computed from :math:`e_{wsat}(td)` by inverting the equations
+    used in :func:`saturation_vapour_pressure`. This is the inverse of
+    :func:`mixing_ratio_from_dewpoint`.
+
+    For a fixed ``w`` and a range of ``p`` the result is the saturation mixing ratio
+    line (isohume) of thermodynamic diagrams.
+
+
+    Implementations
+    ------------------------
+    :func:`dewpoint_from_mixing_ratio` calls one of the following implementations depending on
+    the type of the input arguments:
+
+    - :py:meth:`earthkit.meteo.thermo.array.dewpoint_from_mixing_ratio` for array-like
+    - :py:meth:`earthkit.meteo.thermo.xarray.dewpoint_from_mixing_ratio`
+      for xarray.DataArray
+    - :py:meth:`earthkit.meteo.thermo.fieldlist.dewpoint_from_mixing_ratio`
+      for FieldList | Field
+
+    The function returns an object of the same type as the input arguments.
+    """
+    dispatched = dispatch(dewpoint_from_mixing_ratio, array=True)
+    return dispatched(w, p)
+
+
+@overload
 def virtual_temperature(
     t: "ArrayLike",
     q: "ArrayLike",
@@ -2671,7 +2760,9 @@ def temperature_on_moist_adiabat(
         Specifies the iteration method along the moist adiabat to find the temperature
         for the given ``p`` pressure. The possible values are as follows:
 
-        * "bisect": a bisection method is used as defined in [Stipanuk1973]_
+        * "bisect": a bisection method is used as defined in [Stipanuk1973]_.
+          The temperature is searched within the 50-420 K range and nan is returned
+          where the solution lies outside this range.
         * "newton": Newtons's method is used as defined by Eq (2.6) in [DaviesJones2008]_.
           For extremely hot and humid conditions (``ept`` > 800 K) depending on
           ``ept_method`` the computation might not be carried out
@@ -2683,6 +2774,12 @@ def temperature_on_moist_adiabat(
     array-like | xarray.DataArray | FieldList | Field
         Temperature on the moist adiabat (K). For values where the computation cannot
         be carried out nan is returned.
+
+        At very low temperatures (e.g. the upper part of the moist adiabats on
+        thermodynamic diagrams) the saturation vapour pressure formula is extrapolated
+        far below its range of validity and becomes negligible (e.g. ~4e-23 Pa at 76 K).
+        The moist adiabat is then numerically the same as the dry adiabat. This is adequate
+        for drawing diagram lines but is not physically meaningful.
 
 
     Implementations
@@ -2966,7 +3063,8 @@ def wet_bulb_potential_temperature_from_dewpoint(
         Specifies the method to find the temperature along the moist adiabat defined
         by the equivalent potential temperature. The possible values are as follows:
 
-        * "direct": the rational formula defined by Eq (3.8) in [DaviesJones2008]_ is used
+        * "direct": the rational formula defined by Eq (3.8) in [DaviesJones2008]_ is used. For ``ept_method`` = "ifs"
+          the coefficients of the formula were refitted to the IFS equivalent potential temperature.
         * "bisect": :func:`temperature_on_moist_adiabat` with ``t_method`` = "bisect" is used
         * "newton": :func:`temperature_on_moist_adiabat` with ``t_method`` = "newton" is used
 
@@ -3066,7 +3164,8 @@ def wet_bulb_potential_temperature_from_specific_humidity(
         Specifies the method to find the temperature along the moist adiabat
         defined by the equivalent potential temperature. The possible values are as follows:
 
-        * "direct": the rational formula defined by Eq (3.8) in [DaviesJones2008]_ is used
+        * "direct": the rational formula defined by Eq (3.8) in [DaviesJones2008]_ is used. For ``ept_method`` = "ifs"
+          the coefficients of the formula were refitted to the IFS equivalent potential temperature.
         * "bisect": :func:`temperature_on_moist_adiabat` with ``t_method`` = "bisect" is used
         * "newton": :func:`temperature_on_moist_adiabat` with ``t_method`` = "newton" is used
 
@@ -3159,3 +3258,494 @@ def specific_gas_constant(
     """
     dispatched = dispatch(specific_gas_constant, array=True)
     return dispatched(q)
+
+
+def surface_cape_cin(
+    p: np.ndarray,
+    t: np.ndarray,
+    q: np.ndarray,
+    zh: np.ndarray,
+    p_sfc: np.ndarray,
+    t_sfc: np.ndarray,
+    q_sfc: np.ndarray,
+    zh_sfc: np.ndarray,
+    *,
+    extra_outputs: list | None = None,
+    vertical_axis: int = 0,
+    ept_method: str = "bolton43",
+    lcl_method: str = "davies",
+    allow_nans: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Compute CAPE and CIN for a parcel lifted from the surface.
+
+    The parcel properties are taken directly from ``p_sfc``/``t_sfc``/``q_sfc``.
+
+    .. versionadded:: 1.4.0
+
+    Parameters
+    ----------
+    p: array-like
+        Pressure (Pa) on pressure levels. The vertical axis must be the first axis
+        (axis=0) unless ``vertical_axis`` is set.
+    t: array-like
+        Temperature (K) on pressure levels, same shape as ``p``.
+    q: array-like
+        Specific humidity (kg/kg) on pressure levels, same shape as ``p``.
+    zh: array-like
+        Geopotential height (m) on pressure levels, same shape as ``p``.
+    p_sfc: array-like
+        Surface pressure (Pa), shape equal to the horizontal dimensions of ``p``.
+        The surface is included as an additional level in the computation.
+    t_sfc: array-like
+        Surface temperature (K), same horizontal shape as ``p_sfc``.
+    q_sfc: array-like
+        Surface specific humidity (kg/kg), same horizontal shape as ``p_sfc``.
+    zh_sfc: array-like
+        Surface geopotential height (m), same horizontal shape as ``p_sfc``.
+        Used as the height reference: all profile heights are expressed relative
+        to ``zh_sfc`` internally.
+    extra_outputs: list of str, optional
+        Optional diagnostics to compute and return as a third element. Allowed
+        keys: ``"lcl"``, ``"lfc"``, ``"el"``, ``"parcel"``, ``"parcel_path"``.
+        When ``None`` or empty the function returns only ``(cape, cin)``.
+    vertical_axis: int, optional
+        Axis of the input arrays that corresponds to the vertical dimension.
+        Defaults to ``0``. ``-1`` may also be used to indicate the last axis.
+        Surface arrays (``p_sfc``, ``t_sfc``, ``q_sfc``, ``zh_sfc``) have no
+        vertical axis and are not affected by this parameter.
+    ept_method: str, optional
+        Method used to compute equivalent potential temperature. Passed to
+        :func:`earthkit.meteo.thermo.array.ept_from_specific_humidity`.
+        Defaults to ``"bolton43"``.
+    lcl_method: str, optional
+        Method used to compute the Lifted Condensation Level. Passed to
+        :func:`earthkit.meteo.thermo.array.lcl`. Defaults to ``"davies"``.
+    allow_nans: bool, optional
+        If ``True``, allows NaNs in the input arrays, and ignores levels where
+        NaNs are present in the input arrays for the computation.
+        If ``False``, any NaNs in the input arrays will lead to a NaN result
+        in the output at the corresponding locations. Defaults to ``True``.
+
+    Returns
+    -------
+    cape: array-like
+        CAPE (J/kg), shape equal to the horizontal dimensions of the input arrays.
+    cin: array-like
+        CIN (J/kg), shape equal to the horizontal dimensions of the input arrays.
+    extras: dict, optional
+        Only present when ``extra_outputs`` is non-empty.
+
+
+    Implementations
+    ------------------------
+    :func:`surface_cape_cin` calls one of the following implementations depending on
+    the type of the input arguments:
+
+    - :py:meth:`earthkit.meteo.thermo.array.surface_cape_cin` for array-like
+
+    Examples
+    --------
+    :ref:`/tutorials/thermo/cape_cin_fields_array.ipynb`
+    """
+    dispatched = dispatch(surface_cape_cin, fieldlist=False, array=True, xarray=False)
+    return dispatched(
+        p,
+        t,
+        q,
+        zh,
+        p_sfc,
+        t_sfc,
+        q_sfc,
+        zh_sfc,
+        extra_outputs=extra_outputs,
+        vertical_axis=vertical_axis,
+        ept_method=ept_method,
+        lcl_method=lcl_method,
+        allow_nans=allow_nans,
+    )
+
+
+def mixed_layer_cape_cin(
+    p: np.ndarray,
+    t: np.ndarray,
+    q: np.ndarray,
+    zh: np.ndarray,
+    p_sfc: np.ndarray,
+    t_sfc: np.ndarray,
+    q_sfc: np.ndarray,
+    zh_sfc: np.ndarray,
+    *,
+    layer_depth: float = 5000.0,
+    extra_outputs: list | None = None,
+    vertical_axis: int = 0,
+    ept_method: str = "bolton43",
+    lcl_method: str = "davies",
+    allow_nans: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Compute CAPE and CIN for a parcel averaged over a mixed surface layer.
+
+    The parcel temperature and specific humidity are pressure-weighted averages over
+    the bottom ``layer_depth`` (Pa) of the column. The parcel is launched from
+    the surface pressure.
+
+    .. versionadded:: 1.4.0
+
+    Parameters
+    ----------
+    p: array-like
+        Pressure (Pa) on pressure levels. The vertical axis must be the first axis
+        (axis=0) unless ``vertical_axis`` is set.
+    t: array-like
+        Temperature (K) on pressure levels, same shape as ``p``.
+    q: array-like
+        Specific humidity (kg/kg) on pressure levels, same shape as ``p``.
+    zh: array-like
+        Geopotential height (m) on pressure levels, same shape as ``p``.
+    p_sfc: array-like
+        Surface pressure (Pa), shape equal to the horizontal dimensions of ``p``.
+        The surface is included as an additional level in the computation.
+    t_sfc: array-like
+        Surface temperature (K), same horizontal shape as ``p_sfc``.
+    q_sfc: array-like
+        Surface specific humidity (kg/kg), same horizontal shape as ``p_sfc``.
+    zh_sfc: array-like
+        Surface geopotential height (m), same horizontal shape as ``p_sfc``.
+        Used as the height reference: all profile heights are expressed relative
+        to ``zh_sfc`` internally.
+    layer_depth: float, optional
+        Depth (Pa) of the layer over which the parcel is averaged. Defaults to
+        ``5000`` Pa.
+    extra_outputs: list of str, optional
+        Optional diagnostics to compute and return as a third element. Allowed
+        keys: ``"lcl"``, ``"lfc"``, ``"el"``, ``"parcel"``, ``"parcel_path"``.
+        When ``None`` or empty the function returns only ``(cape, cin)``.
+    vertical_axis: int, optional
+        Axis of the input arrays that corresponds to the vertical dimension.
+        Defaults to ``0``. ``-1`` may also be used to indicate the last axis.
+        Surface arrays (``p_sfc``, ``t_sfc``, ``q_sfc``, ``zh_sfc``) have no
+        vertical axis and are not affected by this parameter.
+    ept_method: str, optional
+        Method used to compute equivalent potential temperature. Passed to
+        :func:`earthkit.meteo.thermo.array.ept_from_specific_humidity`.
+        Defaults to ``"bolton43"``.
+    lcl_method: str, optional
+        Method used to compute the Lifted Condensation Level. Passed to
+        :func:`earthkit.meteo.thermo.array.lcl`. Defaults to ``"davies"``.
+    allow_nans: bool, optional
+        If ``True``, allows NaNs in the input arrays, and ignores levels where
+        NaNs are present in the input arrays for the computation.
+        If ``False``, any NaNs in the input arrays will lead to a NaN result
+        in the output at the corresponding locations. Defaults to ``True``.
+
+    Returns
+    -------
+    cape: array-like
+        CAPE (J/kg), shape equal to the horizontal dimensions of the input arrays.
+    cin: array-like
+        CIN (J/kg), shape equal to the horizontal dimensions of the input arrays.
+    extras: dict, optional
+        Only present when ``extra_outputs`` is non-empty.
+
+
+    Implementations
+    ------------------------
+    :func:`mixed_layer_cape_cin` calls one of the following implementations depending on
+    the type of the input arguments:
+
+    - :py:meth:`earthkit.meteo.thermo.array.mixed_layer_cape_cin` for array-like
+
+    Examples
+    --------
+    :ref:`/tutorials/thermo/cape_cin_fields_array.ipynb`
+    """
+    dispatched = dispatch(mixed_layer_cape_cin, fieldlist=False, array=True, xarray=False)
+    return dispatched(
+        p,
+        t,
+        q,
+        zh,
+        p_sfc,
+        t_sfc,
+        q_sfc,
+        zh_sfc,
+        layer_depth=layer_depth,
+        extra_outputs=extra_outputs,
+        vertical_axis=vertical_axis,
+        ept_method=ept_method,
+        lcl_method=lcl_method,
+        allow_nans=allow_nans,
+    )
+
+
+def most_unstable_cape_cin(
+    p: np.ndarray,
+    t: np.ndarray,
+    q: np.ndarray,
+    zh: np.ndarray,
+    p_sfc: np.ndarray,
+    t_sfc: np.ndarray,
+    q_sfc: np.ndarray,
+    zh_sfc: np.ndarray,
+    *,
+    exclude_surface_layer: bool = False,
+    max_search_height: float = 3000.0,
+    extra_outputs: list | None = None,
+    vertical_axis: int = 0,
+    ept_method: str = "bolton43",
+    lcl_method: str = "davies",
+    allow_nans: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Compute CAPE and CIN for the most-unstable parcel.
+
+    The parcel is selected as the level (within ``[0, max_search_height]`` m
+    above the surface) that maximises equivalent potential temperature. When
+    ``exclude_surface_layer`` is set, the surface parcel is excluded
+    from the candidate set.
+
+    .. versionadded:: 1.4.0
+
+    Parameters
+    ----------
+    p: array-like
+        Pressure (Pa) on pressure levels. The vertical axis must be the first axis
+        (axis=0) unless ``vertical_axis`` is set.
+    t: array-like
+        Temperature (K) on pressure levels, same shape as ``p``.
+    q: array-like
+        Specific humidity (kg/kg) on pressure levels, same shape as ``p``.
+    zh: array-like
+        Geopotential height (m) on pressure levels, same shape as ``p``.
+    p_sfc: array-like
+        Surface pressure (Pa), shape equal to the horizontal dimensions of ``p``.
+        The surface is included as an additional level in the computation.
+    t_sfc: array-like
+        Surface temperature (K), same horizontal shape as ``p_sfc``.
+    q_sfc: array-like
+        Surface specific humidity (kg/kg), same horizontal shape as ``p_sfc``.
+    zh_sfc: array-like
+        Surface geopotential height (m), same horizontal shape as ``p_sfc``.
+        Used as the height reference: all profile heights are expressed relative
+        to ``zh_sfc`` internally.
+    exclude_surface_layer: bool, optional
+        If ``True``, the surface parcel (i.e. the level at
+        ``zh_agl == 0``) is excluded from the candidate set, so the selected
+        parcel always lies above the surface. Defaults to ``False``.
+    max_search_height: float, optional
+        Upper bound (m above the surface) of the search range for the most
+        unstable parcel. Defaults to ``3000`` m.
+    extra_outputs: list of str, optional
+        Optional diagnostics to compute and return as a third element. Allowed
+        keys: ``"lcl"``, ``"lfc"``, ``"el"``, ``"parcel"``, ``"parcel_path"``.
+        When ``None`` or empty the function returns only ``(cape, cin)``.
+    vertical_axis: int, optional
+        Axis of the input arrays that corresponds to the vertical dimension.
+        Defaults to ``0``. ``-1`` may also be used to indicate the last axis.
+        Surface arrays (``p_sfc``, ``t_sfc``, ``q_sfc``, ``zh_sfc``) have no
+        vertical axis and are not affected by this parameter.
+    ept_method: str, optional
+        Method used to compute equivalent potential temperature. Passed to
+        :func:`earthkit.meteo.thermo.array.ept_from_specific_humidity`.
+        Defaults to ``"bolton43"``.
+    lcl_method: str, optional
+        Method used to compute the Lifted Condensation Level. Passed to
+        :func:`earthkit.meteo.thermo.array.lcl`. Defaults to ``"davies"``.
+    allow_nans: bool, optional
+        If ``True``, allows NaNs in the input arrays, and ignores levels where
+        NaNs are present in the input arrays for the computation.
+        If ``False``, any NaNs in the input arrays will lead to a NaN result
+        in the output at the corresponding locations. Defaults to ``True``.
+
+    Returns
+    -------
+    cape: array-like
+        CAPE (J/kg), shape equal to the horizontal dimensions of the input arrays.
+    cin: array-like
+        CIN (J/kg), shape equal to the horizontal dimensions of the input arrays.
+    extras: dict, optional
+        Only present when ``extra_outputs`` is non-empty.
+
+
+    Implementations
+    ------------------------
+    :func:`most_unstable_cape_cin` calls one of the following implementations depending on
+    the type of the input arguments:
+
+    - :py:meth:`earthkit.meteo.thermo.array.most_unstable_cape_cin` for array-like
+
+    Examples
+    --------
+    :ref:`/tutorials/thermo/cape_cin_fields_array.ipynb`
+    """
+    dispatched = dispatch(most_unstable_cape_cin, fieldlist=False, array=True, xarray=False)
+    return dispatched(
+        p,
+        t,
+        q,
+        zh,
+        p_sfc,
+        t_sfc,
+        q_sfc,
+        zh_sfc,
+        exclude_surface_layer=exclude_surface_layer,
+        max_search_height=max_search_height,
+        extra_outputs=extra_outputs,
+        vertical_axis=vertical_axis,
+        ept_method=ept_method,
+        lcl_method=lcl_method,
+        allow_nans=allow_nans,
+    )
+
+
+def freezing_level(
+    t: "xarray.DataArray",
+    z: "xarray.DataArray",
+    t_sfc: "xarray.DataArray" | float | None = None,
+    z_sfc: "xarray.DataArray" | float | None = None,
+    threshold: float = constants.T_C2K,
+    lapse_rate: float | None = None,
+    min_height: float | None = None,
+    vertical_dim: str = "z",
+) -> "xarray.DataArray":
+    r"""Compute the freezing level: the height where the temperature falls below 0 °C.
+
+    The freezing level is the uppermost height where the temperature profile
+    crosses ``threshold`` from above (warmer below, colder above), linearly
+    interpolated in height. With several warm layers in a column, the top of the
+    highest one is returned.
+
+    .. versionadded:: 1.4.0
+
+    Parameters
+    ----------
+    t: xarray.DataArray
+        Temperature on the vertical levels (K).
+    z: xarray.DataArray
+        Height of the vertical levels (m), e.g. geometric height above sea level.
+        The levels can be ordered bottom-up or top-down.
+    t_sfc: xarray.DataArray or float, optional
+        Temperature at the surface, e.g. the 2 m temperature (K). Must be given
+        together with ``z_sfc``.
+    z_sfc: xarray.DataArray or float, optional
+        Height of the surface (m), in the same reference as ``z``, e.g. the orography.
+        ``t_sfc`` is taken as the value at this height, and the levels not above it
+        (or with a missing height) are treated as below the surface. Must be given
+        together with ``t_sfc``.
+    threshold: float, optional
+        Temperature defining the freezing level (K). Defaults to 0 °C (273.15 K).
+    lapse_rate: float, optional
+        Rate at which the temperature decreases with height (K m-1), e.g. 0.0065.
+        When given, columns without a crossing are extrapolated from the surface:
+        :math:`z_{sfc} - (threshold - t_{sfc}) / lapse\_rate`. This lies below
+        ``z_sfc`` when the column is colder than ``threshold`` everywhere. When not
+        given, these columns are NaN. Requires ``t_sfc`` and ``z_sfc``.
+    min_height: float, optional
+        Lower bound of the result (m). When not given, the result is not bounded.
+    vertical_dim: str, optional
+        Name of the vertical dimension (default: "z").
+
+    Returns
+    -------
+    xarray.DataArray
+        Height of the freezing level (m), in the same reference as ``z``, with the
+        vertical dimension removed. NaN where there is no crossing and no
+        extrapolation, and in columns containing missing values.
+
+
+    Implementations
+    ------------------------
+    :func:`freezing_level` calls one of the following implementations depending on
+    the type of the input arguments:
+
+    - :py:meth:`earthkit.meteo.thermo.xarray.freezing_level` for xarray.DataArray
+
+    The function returns an object of the same type as the ``t`` argument.
+    """
+    dispatched = dispatch(freezing_level, xarray=True, array=False, fieldlist=False)
+    return dispatched(
+        t,
+        z,
+        t_sfc=t_sfc,
+        z_sfc=z_sfc,
+        threshold=threshold,
+        lapse_rate=lapse_rate,
+        min_height=min_height,
+        vertical_dim=vertical_dim,
+    )
+
+
+def snowfall_limit(
+    tw: "xarray.DataArray",
+    z: "xarray.DataArray",
+    tw_sfc: "xarray.DataArray" | float | None = None,
+    z_sfc: "xarray.DataArray" | float | None = None,
+    threshold: float = constants.T_C2K + 1.3,
+    lapse_rate: float | None = None,
+    min_height: float | None = None,
+    vertical_dim: str = "z",
+) -> "xarray.DataArray":
+    r"""Compute the snowfall limit: the height where the wet-bulb temperature falls below 1.3 °C.
+
+    The snowfall limit is the uppermost height where the wet-bulb temperature
+    profile crosses ``threshold`` from above (warmer below, colder above), linearly
+    interpolated in height. Below it, falling snow is expected to have mostly melted.
+
+    .. versionadded:: 1.4.0
+
+    Parameters
+    ----------
+    tw: xarray.DataArray
+        Wet-bulb temperature on the vertical levels (K), e.g. computed with
+        :func:`wet_bulb_temperature_from_specific_humidity`.
+    z: xarray.DataArray
+        Height of the vertical levels (m), e.g. geometric height above sea level.
+        The levels can be ordered bottom-up or top-down.
+    tw_sfc: xarray.DataArray or float, optional
+        Wet-bulb temperature at the surface, e.g. at 2 m (K). Must be given together
+        with ``z_sfc``.
+    z_sfc: xarray.DataArray or float, optional
+        Height of the surface (m), in the same reference as ``z``, e.g. the orography.
+        ``tw_sfc`` is taken as the value at this height, and the levels not above it
+        (or with a missing height) are treated as below the surface. Must be given
+        together with ``tw_sfc``.
+    threshold: float, optional
+        Wet-bulb temperature defining the snowfall limit (K). Defaults to 1.3 °C
+        (274.45 K).
+    lapse_rate: float, optional
+        Rate at which the wet-bulb temperature decreases with height (K m-1), e.g.
+        0.005. When given, columns without a crossing are extrapolated from the
+        surface: :math:`z_{sfc} - (threshold - tw_{sfc}) / lapse\_rate`. This lies
+        below ``z_sfc`` when the column is colder than ``threshold`` everywhere. When
+        not given, these columns are NaN. Requires ``tw_sfc`` and ``z_sfc``.
+    min_height: float, optional
+        Lower bound of the result (m). When not given, the result is not bounded.
+    vertical_dim: str, optional
+        Name of the vertical dimension (default: "z").
+
+    Returns
+    -------
+    xarray.DataArray
+        Height of the snowfall limit (m), in the same reference as ``z``, with the
+        vertical dimension removed. NaN where there is no crossing and no
+        extrapolation, and in columns containing missing values.
+
+
+    Implementations
+    ------------------------
+    :func:`snowfall_limit` calls one of the following implementations depending on
+    the type of the input arguments:
+
+    - :py:meth:`earthkit.meteo.thermo.xarray.snowfall_limit` for xarray.DataArray
+
+    The function returns an object of the same type as the ``tw`` argument.
+    """
+    dispatched = dispatch(snowfall_limit, xarray=True, array=False, fieldlist=False)
+    return dispatched(
+        tw,
+        z,
+        tw_sfc=tw_sfc,
+        z_sfc=z_sfc,
+        threshold=threshold,
+        lapse_rate=lapse_rate,
+        min_height=min_height,
+        vertical_dim=vertical_dim,
+    )

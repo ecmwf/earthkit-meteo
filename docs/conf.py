@@ -56,8 +56,6 @@ extensions = [
     "sphinx.ext.napoleon",
     # Renders LaTeX math in HTML using MathJax
     "sphinx.ext.mathjax",
-    # Option to click viewcode
-    "sphinx.ext.viewcode",
     # Links to the documentation of other projects via cross-references
     "sphinx.ext.intersphinx",
     # Generates summary tables for modules/classes/functions
@@ -199,6 +197,10 @@ xref_links = {
     "earthkit-data": (
         "earthkit-data",
         "https://earthkit-data.readthedocs.io/en/latest/",
+    ),
+    "earthkit-geo": (
+        "earthkit-geo",
+        "https://earthkit-geo.readthedocs.io/en/latest/",
     ),
     "earthkit-plots": (
         "earthkit-plots",
