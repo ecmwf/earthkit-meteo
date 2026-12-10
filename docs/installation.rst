@@ -36,7 +36,9 @@ Installing individual optional packages
 
 The following optional extras are available:
 
+- ``cape``: extra packages required for the CAPE/CIN computations in the :py:mod:`earthkit.meteo.thermo` submodule
 - ``lunar``: extra packages required for the :py:mod:`earthkit.meteo.lunar` submodule
+- ``regimes``: extra packages required for the :py:mod:`earthkit.meteo.regimes` submodule
 - ``scores``: extra packages required for the :py:mod:`earthkit.meteo.score` submodule
 - ``stats``: extra packages required for the :py:mod:`earthkit.meteo.stats` submodule
 

@@ -29,9 +29,18 @@ class Patterns(abc.ABC):
         outputs.
     shape : tuple[int,...], optional
         The shape of a single pattern (i.e., without the label dimension).
+
+        .. versionchanged:: 1.4.0
+            New keyword argument, an alternative to ``grid``.
+
     grid : earthkit.geo.grids.Grid | dict | str, optional
         Specification of the grid on which the patterns live. If provided, the
         pattern shape can be omitted and is inferred from the grid.
+
+        .. versionchanged:: 1.4.0
+            Now optional and accepts a str or dict specification, which is
+            converted with earthkit-geo.
+
     xp : array_namespace, optional
         Array namespace of the generated patterns.
     """
@@ -101,6 +110,11 @@ class ConstantPatterns(Patterns):
         The patterns (one for each label, stacked into a single array).
     grid : dict | str | earthkit.geo.grid.Grid, optional
         Specification of the grid on which the patterns live.
+
+        .. versionchanged:: 1.4.0
+            Now optional; the pattern shape is inferred from the pattern data.
+            A str or dict specification is converted with earthkit-geo.
+
     xp : array_namespace, optional
         The array namespace used for the patterns and their generation. By
         default, it is inferred from the type of `patterns`.
@@ -143,6 +157,11 @@ class ModulatedPatterns(Patterns):
         `patterns_extra_coords` kwargs.
     grid : dict | str | earthkit.geo.grid.Grid, optional
         Specification of the grid on which the patterns live.
+
+        .. versionchanged:: 1.4.0
+            Now optional; the pattern shape is inferred from the pattern data.
+            A str or dict specification is converted with earthkit-geo.
+
     xp : array_namespace, optional
         The array namespace used for the patterns and their generation. By
         default, it is inferred from the type of `base_patterns`.

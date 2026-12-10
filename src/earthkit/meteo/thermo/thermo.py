@@ -3278,14 +3278,72 @@ def surface_cape_cin(
 
     The parcel properties are taken directly from ``p_sfc``/``t_sfc``/``q_sfc``.
 
-    See :func:`earthkit.meteo.thermo.array.surface_cape_cin` for the full
-    parameter and return-value documentation.
+    .. versionadded:: 1.4.0
+
+    Parameters
+    ----------
+    p: array-like
+        Pressure (Pa) on pressure levels. The vertical axis must be the first axis
+        (axis=0) unless ``vertical_axis`` is set.
+    t: array-like
+        Temperature (K) on pressure levels, same shape as ``p``.
+    q: array-like
+        Specific humidity (kg/kg) on pressure levels, same shape as ``p``.
+    zh: array-like
+        Geopotential height (m) on pressure levels, same shape as ``p``.
+    p_sfc: array-like
+        Surface pressure (Pa), shape equal to the horizontal dimensions of ``p``.
+        The surface is included as an additional level in the computation.
+    t_sfc: array-like
+        Surface temperature (K), same horizontal shape as ``p_sfc``.
+    q_sfc: array-like
+        Surface specific humidity (kg/kg), same horizontal shape as ``p_sfc``.
+    zh_sfc: array-like
+        Surface geopotential height (m), same horizontal shape as ``p_sfc``.
+        Used as the height reference: all profile heights are expressed relative
+        to ``zh_sfc`` internally.
+    extra_outputs: list of str, optional
+        Optional diagnostics to compute and return as a third element. Allowed
+        keys: ``"lcl"``, ``"lfc"``, ``"el"``, ``"parcel"``, ``"parcel_path"``.
+        When ``None`` or empty the function returns only ``(cape, cin)``.
+    vertical_axis: int, optional
+        Axis of the input arrays that corresponds to the vertical dimension.
+        Defaults to ``0``. ``-1`` may also be used to indicate the last axis.
+        Surface arrays (``p_sfc``, ``t_sfc``, ``q_sfc``, ``zh_sfc``) have no
+        vertical axis and are not affected by this parameter.
+    ept_method: str, optional
+        Method used to compute equivalent potential temperature. Passed to
+        :func:`earthkit.meteo.thermo.array.ept_from_specific_humidity`.
+        Defaults to ``"bolton43"``.
+    lcl_method: str, optional
+        Method used to compute the Lifted Condensation Level. Passed to
+        :func:`earthkit.meteo.thermo.array.lcl`. Defaults to ``"davies"``.
+    allow_nans: bool, optional
+        If ``True``, allows NaNs in the input arrays, and ignores levels where
+        NaNs are present in the input arrays for the computation.
+        If ``False``, any NaNs in the input arrays will lead to a NaN result
+        in the output at the corresponding locations. Defaults to ``True``.
+
+    Returns
+    -------
+    cape: array-like
+        CAPE (J/kg), shape equal to the horizontal dimensions of the input arrays.
+    cin: array-like
+        CIN (J/kg), shape equal to the horizontal dimensions of the input arrays.
+    extras: dict, optional
+        Only present when ``extra_outputs`` is non-empty.
+
 
     Implementations
     ------------------------
-    :func:`surface_cape_cin` calls the following implementation for array-like input:
+    :func:`surface_cape_cin` calls one of the following implementations depending on
+    the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.thermo.array.surface_cape_cin`
+    - :py:meth:`earthkit.meteo.thermo.array.surface_cape_cin` for array-like
+
+    Examples
+    --------
+    :ref:`/tutorials/thermo/cape_cin_fields_array.ipynb`
     """
     dispatched = dispatch(surface_cape_cin, fieldlist=False, array=True, xarray=False)
     return dispatched(
@@ -3325,16 +3383,78 @@ def mixed_layer_cape_cin(
     r"""Compute CAPE and CIN for a parcel averaged over a mixed surface layer.
 
     The parcel temperature and specific humidity are pressure-weighted averages over
-    the bottom ``layer_depth`` (Pa) of the column.
+    the bottom ``layer_depth`` (Pa) of the column. The parcel is launched from
+    the surface pressure.
 
-    See :func:`earthkit.meteo.thermo.array.mixed_layer_cape_cin` for the full
-    parameter and return-value documentation.
+    .. versionadded:: 1.4.0
+
+    Parameters
+    ----------
+    p: array-like
+        Pressure (Pa) on pressure levels. The vertical axis must be the first axis
+        (axis=0) unless ``vertical_axis`` is set.
+    t: array-like
+        Temperature (K) on pressure levels, same shape as ``p``.
+    q: array-like
+        Specific humidity (kg/kg) on pressure levels, same shape as ``p``.
+    zh: array-like
+        Geopotential height (m) on pressure levels, same shape as ``p``.
+    p_sfc: array-like
+        Surface pressure (Pa), shape equal to the horizontal dimensions of ``p``.
+        The surface is included as an additional level in the computation.
+    t_sfc: array-like
+        Surface temperature (K), same horizontal shape as ``p_sfc``.
+    q_sfc: array-like
+        Surface specific humidity (kg/kg), same horizontal shape as ``p_sfc``.
+    zh_sfc: array-like
+        Surface geopotential height (m), same horizontal shape as ``p_sfc``.
+        Used as the height reference: all profile heights are expressed relative
+        to ``zh_sfc`` internally.
+    layer_depth: float, optional
+        Depth (Pa) of the layer over which the parcel is averaged. Defaults to
+        ``5000`` Pa.
+    extra_outputs: list of str, optional
+        Optional diagnostics to compute and return as a third element. Allowed
+        keys: ``"lcl"``, ``"lfc"``, ``"el"``, ``"parcel"``, ``"parcel_path"``.
+        When ``None`` or empty the function returns only ``(cape, cin)``.
+    vertical_axis: int, optional
+        Axis of the input arrays that corresponds to the vertical dimension.
+        Defaults to ``0``. ``-1`` may also be used to indicate the last axis.
+        Surface arrays (``p_sfc``, ``t_sfc``, ``q_sfc``, ``zh_sfc``) have no
+        vertical axis and are not affected by this parameter.
+    ept_method: str, optional
+        Method used to compute equivalent potential temperature. Passed to
+        :func:`earthkit.meteo.thermo.array.ept_from_specific_humidity`.
+        Defaults to ``"bolton43"``.
+    lcl_method: str, optional
+        Method used to compute the Lifted Condensation Level. Passed to
+        :func:`earthkit.meteo.thermo.array.lcl`. Defaults to ``"davies"``.
+    allow_nans: bool, optional
+        If ``True``, allows NaNs in the input arrays, and ignores levels where
+        NaNs are present in the input arrays for the computation.
+        If ``False``, any NaNs in the input arrays will lead to a NaN result
+        in the output at the corresponding locations. Defaults to ``True``.
+
+    Returns
+    -------
+    cape: array-like
+        CAPE (J/kg), shape equal to the horizontal dimensions of the input arrays.
+    cin: array-like
+        CIN (J/kg), shape equal to the horizontal dimensions of the input arrays.
+    extras: dict, optional
+        Only present when ``extra_outputs`` is non-empty.
+
 
     Implementations
     ------------------------
-    :func:`mixed_layer_cape_cin` calls the following implementation for array-like input:
+    :func:`mixed_layer_cape_cin` calls one of the following implementations depending on
+    the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.thermo.array.mixed_layer_cape_cin`
+    - :py:meth:`earthkit.meteo.thermo.array.mixed_layer_cape_cin` for array-like
+
+    Examples
+    --------
+    :ref:`/tutorials/thermo/cape_cin_fields_array.ipynb`
     """
     dispatched = dispatch(mixed_layer_cape_cin, fieldlist=False, array=True, xarray=False)
     return dispatched(
@@ -3380,14 +3500,79 @@ def most_unstable_cape_cin(
     ``exclude_surface_layer`` is set, the surface parcel is excluded
     from the candidate set.
 
-    See :func:`earthkit.meteo.thermo.array.most_unstable_cape_cin` for the full
-    parameter and return-value documentation.
+    .. versionadded:: 1.4.0
+
+    Parameters
+    ----------
+    p: array-like
+        Pressure (Pa) on pressure levels. The vertical axis must be the first axis
+        (axis=0) unless ``vertical_axis`` is set.
+    t: array-like
+        Temperature (K) on pressure levels, same shape as ``p``.
+    q: array-like
+        Specific humidity (kg/kg) on pressure levels, same shape as ``p``.
+    zh: array-like
+        Geopotential height (m) on pressure levels, same shape as ``p``.
+    p_sfc: array-like
+        Surface pressure (Pa), shape equal to the horizontal dimensions of ``p``.
+        The surface is included as an additional level in the computation.
+    t_sfc: array-like
+        Surface temperature (K), same horizontal shape as ``p_sfc``.
+    q_sfc: array-like
+        Surface specific humidity (kg/kg), same horizontal shape as ``p_sfc``.
+    zh_sfc: array-like
+        Surface geopotential height (m), same horizontal shape as ``p_sfc``.
+        Used as the height reference: all profile heights are expressed relative
+        to ``zh_sfc`` internally.
+    exclude_surface_layer: bool, optional
+        If ``True``, the surface parcel (i.e. the level at
+        ``zh_agl == 0``) is excluded from the candidate set, so the selected
+        parcel always lies above the surface. Defaults to ``False``.
+    max_search_height: float, optional
+        Upper bound (m above the surface) of the search range for the most
+        unstable parcel. Defaults to ``3000`` m.
+    extra_outputs: list of str, optional
+        Optional diagnostics to compute and return as a third element. Allowed
+        keys: ``"lcl"``, ``"lfc"``, ``"el"``, ``"parcel"``, ``"parcel_path"``.
+        When ``None`` or empty the function returns only ``(cape, cin)``.
+    vertical_axis: int, optional
+        Axis of the input arrays that corresponds to the vertical dimension.
+        Defaults to ``0``. ``-1`` may also be used to indicate the last axis.
+        Surface arrays (``p_sfc``, ``t_sfc``, ``q_sfc``, ``zh_sfc``) have no
+        vertical axis and are not affected by this parameter.
+    ept_method: str, optional
+        Method used to compute equivalent potential temperature. Passed to
+        :func:`earthkit.meteo.thermo.array.ept_from_specific_humidity`.
+        Defaults to ``"bolton43"``.
+    lcl_method: str, optional
+        Method used to compute the Lifted Condensation Level. Passed to
+        :func:`earthkit.meteo.thermo.array.lcl`. Defaults to ``"davies"``.
+    allow_nans: bool, optional
+        If ``True``, allows NaNs in the input arrays, and ignores levels where
+        NaNs are present in the input arrays for the computation.
+        If ``False``, any NaNs in the input arrays will lead to a NaN result
+        in the output at the corresponding locations. Defaults to ``True``.
+
+    Returns
+    -------
+    cape: array-like
+        CAPE (J/kg), shape equal to the horizontal dimensions of the input arrays.
+    cin: array-like
+        CIN (J/kg), shape equal to the horizontal dimensions of the input arrays.
+    extras: dict, optional
+        Only present when ``extra_outputs`` is non-empty.
+
 
     Implementations
     ------------------------
-    :func:`most_unstable_cape_cin` calls the following implementation for array-like input:
+    :func:`most_unstable_cape_cin` calls one of the following implementations depending on
+    the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.thermo.array.most_unstable_cape_cin`
+    - :py:meth:`earthkit.meteo.thermo.array.most_unstable_cape_cin` for array-like
+
+    Examples
+    --------
+    :ref:`/tutorials/thermo/cape_cin_fields_array.ipynb`
     """
     dispatched = dispatch(most_unstable_cape_cin, fieldlist=False, array=True, xarray=False)
     return dispatched(
@@ -3425,6 +3610,8 @@ def freezing_level(
     crosses ``threshold`` from above (warmer below, colder above), linearly
     interpolated in height. With several warm layers in a column, the top of the
     highest one is returned.
+
+    .. versionadded:: 1.4.0
 
     Parameters
     ----------
@@ -3499,6 +3686,8 @@ def snowfall_limit(
     The snowfall limit is the uppermost height where the wet-bulb temperature
     profile crosses ``threshold`` from above (warmer below, colder above), linearly
     interpolated in height. Below it, falling snow is expected to have mostly melted.
+
+    .. versionadded:: 1.4.0
 
     Parameters
     ----------
