@@ -198,6 +198,10 @@ xref_links = {
         "earthkit-data",
         "https://earthkit-data.readthedocs.io/en/latest/",
     ),
+    "earthkit-geo": (
+        "earthkit-geo",
+        "https://earthkit-geo.readthedocs.io/en/latest/",
+    ),
     "earthkit-plots": (
         "earthkit-plots",
         "https://earthkit-plots.readthedocs.io/en/latest/",

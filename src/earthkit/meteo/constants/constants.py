@@ -37,7 +37,10 @@ See [IFS-CY47R3-PhysicalProcesses]_ (Chapter 12)."""
 
 c_l = 4218.0
 r"""Specific heat of liquid water [:math:`J kg^{-1} K^{-1}`].
-See [IFS-CY47R3-PhysicalProcesses]_ (Chapter 12)."""
+See [IFS-CY47R3-PhysicalProcesses]_ (Chapter 12).
+
+.. versionadded:: 1.4.0
+"""
 
 Lv = 2.5008e6
 r"""Latent heat of vapourisation [:math:`J kg^{-1}`]."""

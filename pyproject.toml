@@ -23,7 +23,7 @@ classifiers = [
 ]
 dependencies = [
   "deprecation",
-  "earthkit-utils~=1.0",
+  "earthkit-utils>=1.1.0,<2",
   "numpy"
 ]
 description = "A Python library for meteorological computations"
@@ -32,7 +32,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 name = "earthkit-meteo"
 optional-dependencies.all = [
-  "earthkit-meteo[samples,scores,stats]"
+  "earthkit-meteo[cape,lunar,regimes,samples,scores,stats]"
 ]
 optional-dependencies.cape = [
   "scipy"

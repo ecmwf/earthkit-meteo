@@ -766,6 +766,8 @@ def dewpoint_from_specific_humidity(q: ArrayLike, p: ArrayLike) -> ArrayLike:
 def dewpoint_from_mixing_ratio(w: ArrayLike, p: ArrayLike) -> ArrayLike:
     r"""Compute the dewpoint temperature from mixing ratio.
 
+    .. versionadded:: 1.4.0
+
     Parameters
     ----------
     w: array-like
