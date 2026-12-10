@@ -60,8 +60,9 @@ Changes
   the IFS formulation. Results differ from earlier versions and are now closer to the iterative ``newton`` method
   (:pr:`233`)
 
-- The xarray functions now take the name and the ``long_name``, ``standard_name`` and ``units`` attributes of their
-  results from the shared parameter database of earthkit-utils. Notable differences:
+- The name and the ``long_name``, ``standard_name`` and ``units`` attributes of the DataArrays returned by the
+  xarray functions are now taken from the shared parameter database of earthkit-utils. This is done
+  automatically; there are no new arguments to set. Notable differences:
 
   - :py:func:`~earthkit.meteo.vertical.geometric_height_from_geopotential` and
     :py:func:`~earthkit.meteo.vertical.geometric_height_from_geopotential_height` now report ``standard_name="altitude"``
@@ -71,12 +72,13 @@ Changes
   - results that previously carried no metadata (e.g. ``lcl``, ``ept_from_*``, ``saturation_ept``) are now named
     and have attributes
 
-  Internally, the metadata is set through the new ``parameters`` and ``attrs`` options, described in
+  For developers: internally, the metadata is set through new options of the helper that wraps the xarray
+  implementations. These options are not part of the public functions. They are described in
   :doc:`/concepts/metadata/xarray`
 
 - The metadata handling of FieldList results has moved to earthkit-utils. The ``earthkit.meteo.utils.param`` module
   and the ``field_ufunc`` helper have been removed; the metadata written on the returned Fields is otherwise
-  unchanged
+  unchanged. For developers, how the metadata is set is described in :doc:`/concepts/metadata/fieldlist`
 
   .. note::
 

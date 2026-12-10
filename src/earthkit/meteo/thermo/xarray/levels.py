@@ -34,6 +34,8 @@ def freezing_level(
 ) -> xr.DataArray:
     r"""Compute the freezing level: the height where the temperature falls below 0 °C.
 
+    .. versionadded:: 1.4.0
+
     The freezing level is the uppermost height where the temperature profile
     crosses ``threshold`` from above (warmer below, colder above), linearly
     interpolated in height. With several warm layers in a column, the top of the
@@ -110,6 +112,8 @@ def snowfall_limit(
     vertical_dim: str = "z",
 ) -> xr.DataArray:
     r"""Compute the snowfall limit: the height where the wet-bulb temperature falls below 1.3 °C.
+
+    .. versionadded:: 1.4.0
 
     The snowfall limit is the uppermost height where the wet-bulb temperature
     profile crosses ``threshold`` from above (warmer below, colder above), linearly
