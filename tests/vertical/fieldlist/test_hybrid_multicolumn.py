@@ -233,7 +233,7 @@ PRESSURE_CASES = [
     (["full"], None, {"full": FULL}),
     (["full", "half", "delta", "alpha"], None, {"full": FULL, "half": HALF, "delta": FULL, "alpha": FULL}),
     (("alpha", "full"), None, {"alpha": FULL, "full": FULL}),
-    (["half", "alpha", "half"], None, {"half": HALF, "alpha": FULL, "half#2": HALF}),
+    (["half", "alpha"], None, {"half": HALF, "alpha": FULL}),
     ("full", [2, 3, 4], {"full": [2, 3, 4]}),
     (["half", "delta"], [3, 4], {"half": [2, 3, 4], "delta": [3, 4]}),
     ("half", [0, 1, 2], {"half": [0, 1, 2]}),

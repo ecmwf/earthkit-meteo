@@ -55,10 +55,38 @@ def _pressure_to_level_factor(field) -> float:
     return 1.0 / to_pa
 
 
+def _check_level_type(level_type, name: str) -> None:
+    """Check that ``level_type`` is a level type accepted by earthkit-data, before any computation.
+
+    earthkit-data registers the level type names unknown to it (see its ``get_level_type``
+    function), but it rejects anything that is not a string or a known level type: an invalid
+    value would otherwise only fail when the metadata of the first output field is set, after the
+    computation. Checking it here raises the same error, with a clear message, before any data is
+    computed.
+    """
+    from earthkit.data.field.component.level_type import get_level_type
+
+    try:
+        get_level_type(level_type)
+    except Exception as e:
+        raise ValueError(
+            f'Invalid input for "{name}". Must be a level type supported in a Field in earthkit.data. '
+            f"Got {level_type!r}."
+        ) from e
+
+
 def to_resulting_fieldlist(arr, template=None, levels=None, vertical=None, metadata=None, param_name=""):
     metadata = metadata or {}
     if param_name:
-        param_item = PARAMS.get(param_name)
+        try:
+            param_item = PARAMS.get(param_name)
+        except KeyError:
+            param_item = None
+        if param_item is None:
+            raise ValueError(
+                f'Unknown parameter "{param_name}": the metadata of the output fields could not be set '
+                "because the name is not defined in the parameter database of earthkit-utils."
+            )
         param_metadata = {
             "variable": param_item["variable"],
             "units": param_item["units"],
@@ -72,8 +100,10 @@ def to_resulting_fieldlist(arr, template=None, levels=None, vertical=None, metad
 
     res = []
 
-    assert template is not None, "A template Field must be provided to convert the array to a FieldList."
-    assert levels is not None, "Levels must be provided to convert the array to a FieldList."
+    if template is None:
+        raise ValueError("A template Field must be provided to convert the array to a FieldList.")
+    if levels is None:
+        raise ValueError("Levels must be provided to convert the array to a FieldList.")
 
     level_type = None
     if vertical is None:
@@ -85,9 +115,12 @@ def to_resulting_fieldlist(arr, template=None, levels=None, vertical=None, metad
         raise ValueError(
             "Level type could not be determined from input. Please provide 'vertical' metadata with a 'level_type' key."
         )
+    _check_level_type(level_type, "level_type")
 
-    assert vertical is not None, "Vertical information must be provided to convert the array to a FieldList."
-    assert len(levels) == len(arr), "The number of levels must match the number of array elements."
+    if vertical is None:
+        raise ValueError("Vertical information must be provided to convert the array to a FieldList.")
+    if len(levels) != len(arr):
+        raise ValueError("The number of levels must match the number of array elements.")
 
     def vertical_metadata(level):
         if isinstance(vertical, dict):

@@ -20,7 +20,7 @@ from earthkit.data import (
 from .. import array
 from .._units import _PRESSURE_UNITS, _THETA_UNITS
 from .multicolumn import collect, column_fieldlist, iter_columns
-from .utils import pressure_levels_from_metadata
+from .utils import _check_level_type, pressure_levels_from_metadata
 
 __all__ = [
     "interpolate_sleve_to_coord_levels",
@@ -56,7 +56,7 @@ def _check_aux_pair(first_name: str, first: Any, second_name: str, second: Any) 
 
 
 def interpolate_to_pressure_levels(
-    data: FieldList,
+    data: FieldList | Field,
     p: FieldList | Field | None = None,
     target_p: float | list[float] | np.ndarray | None = None,
     target_p_units: Literal["Pa", "hPa"] = "Pa",
@@ -83,7 +83,7 @@ def interpolate_to_pressure_levels(
 
     Parameters
     ----------
-    data: FieldList
+    data: FieldList|Field
         Data to be interpolated. Each column must have a distinct set of levels and at least
         two fields.
     p: FieldList | Field | None
@@ -195,7 +195,7 @@ def interpolate_to_pressure_levels(
 
 def _sleve(
     func: Any,
-    data: FieldList,
+    data: FieldList | Field,
     profiles: dict[str, Any],
     target: np.ndarray,
     column_keys: list[str] | None,
@@ -218,9 +218,9 @@ def _sleve(
 
 
 def interpolate_sleve_to_coord_levels(
-    data: FieldList,
-    h: FieldList,
-    coord: FieldList,
+    data: FieldList | Field,
+    h: FieldList | Field,
+    coord: FieldList | Field,
     target_coords: float | list[float] | np.ndarray,
     coord_type: str,
     folding_mode: Literal["low_fold", "high_fold", "undef_fold"] = "undef_fold",
@@ -249,17 +249,17 @@ def interpolate_sleve_to_coord_levels(
 
     Parameters
     ----------
-    data: FieldList
+    data: FieldList|Field
         Data to be interpolated (e.g. on model levels). Each column must have a distinct set of
         levels and at least two fields.
-    h: FieldList
+    h: FieldList|Field
         Height (m) on the same levels as ``data``. Used to select the layer when the target
         is found more than once in a column. It must have the same columns and
         levels as ``data``, but the level ordering can be different. When it holds a single
         column it is used for every column of ``data``, otherwise each column of ``data`` is
         paired with the column of ``h`` with the same time, ensemble, grid and experiment
         metadata.
-    coord: FieldList
+    coord: FieldList|Field
         The field the target values refer to, on the same levels as ``data`` and paired with
         its columns in the same way as ``h``.
     target_coords: float | list of float | ndarray
@@ -297,7 +297,8 @@ def interpolate_sleve_to_coord_levels(
     Raises
     ------
     ValueError
-        If ``coord_type`` is not given, if ``target_coords`` is not a number or a 1D numeric
+        If ``coord_type`` is not given or is not a level type supported in a Field in
+        earthkit.data, if ``target_coords`` is not a number or a 1D numeric
         array, if ``folding_mode`` is not supported, if ``h`` or ``coord`` is not a Field or a
         FieldList, if a column of ``data`` has duplicate levels or more than one level type, if
         a column of ``data`` has no, or more than one, matching column in ``h`` or ``coord``, if
@@ -310,6 +311,7 @@ def interpolate_sleve_to_coord_levels(
     """
     if coord_type is None:
         raise ValueError("No coordinate type specified. Please specify coord_type explicitly.")
+    _check_level_type(coord_type, "coord_type")
     target = _numeric_targets(target_coords, "target_coords")
     for name, value in (("h", h), ("coord", coord)):
         if not isinstance(value, (Field, FieldList)):
@@ -328,9 +330,9 @@ def interpolate_sleve_to_coord_levels(
 
 
 def interpolate_sleve_to_theta_levels(
-    data: FieldList,
-    h: FieldList,
-    theta: FieldList,
+    data: FieldList | Field,
+    h: FieldList | Field,
+    theta: FieldList | Field,
     target_theta: float | list[float] | np.ndarray,
     target_t_units: Literal["K", "cK"] = "K",
     folding_mode: Literal["low_fold", "high_fold", "undef_fold"] = "undef_fold",
@@ -346,13 +348,13 @@ def interpolate_sleve_to_theta_levels(
 
     Parameters
     ----------
-    data: FieldList
+    data: FieldList|Field
         Data to be interpolated (e.g. on model levels). Each column must have a distinct set of
         levels and at least two fields.
-    h: FieldList
+    h: FieldList|Field
         Height (m) on the same levels as ``data``, paired with the columns of ``data`` as in
         :func:`interpolate_sleve_to_coord_levels`.
-    theta: FieldList
+    theta: FieldList|Field
         Potential temperature (K) on the same levels as ``data``, paired with the columns of
         ``data`` as ``h``.
     target_theta: float | list of float | ndarray
