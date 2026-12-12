@@ -18,12 +18,44 @@ from _hybrid_core_data import z as _CORE_Z
 from _hybrid_core_data import z_surf as _CORE_ZS
 from _vertical_cases import *  # noqa: F401,F403
 
+import earthkit.meteo.vertical as vertical_public
 import earthkit.meteo.vertical.array as vertical_array
 
 
 @pytest.fixture
 def vertical():
     return vertical_array
+
+
+# --- hybrid_level_parameters returns copies of the cached coefficients ---
+
+
+@pytest.mark.parametrize("n_levels", [91, 137])
+@pytest.mark.parametrize("entry_point", ["array", "public"])
+def test_hybrid_level_parameters_returns_copies(entry_point, n_levels):
+    get = vertical_array.hybrid_level_parameters
+    if entry_point == "public":
+        get = vertical_public.hybrid_level_parameters
+
+    a, b = get(n_levels)
+    assert a.shape == (n_levels + 1,)
+    assert b.shape == (n_levels + 1,)
+    a_ref, b_ref = a.copy(), b.copy()
+
+    # in-place modification of the returned arrays must not corrupt later calls
+    a *= 2
+    b[:] = 0
+
+    a2, b2 = get(n_levels)
+    np.testing.assert_array_equal(a2, a_ref)
+    np.testing.assert_array_equal(b2, b_ref)
+    assert a2 is not a and b2 is not b
+
+    # and the arrays returned on repeated calls are independent objects
+    a2 *= 2
+    a3, b3 = get(n_levels)
+    np.testing.assert_array_equal(a3, a_ref)
+    np.testing.assert_array_equal(b3, b_ref)
 
 
 # --- vertical_dim and surface field handling of the hybrid functions ---
@@ -243,3 +275,127 @@ def test_array_hybrid_surface_wrong_size():
     with pytest.raises(ValueError):
         # (3, 2) is not broadcastable to the horizontal shape (2, 3)
         vertical_array.relative_geopotential_thickness_on_hybrid_levels(t, q, sp.T, A, B)
+
+
+# --- h_type validation in the array entry points taking it ---
+
+
+BAD_H_TYPES = ["geometrical", "GeoMetric", "geopotential_height", "", "sea"]
+
+
+@pytest.mark.parametrize("h_type", BAD_H_TYPES)
+def test_array_height_on_hybrid_levels_bad_h_type(h_type):
+    t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+    with pytest.raises(ValueError, match="h_type"):
+        vertical_array.height_on_hybrid_levels(t, q, zs, sp, A, B, h_type=h_type)
+
+
+@pytest.mark.parametrize("h_type", BAD_H_TYPES)
+def test_array_interpolate_hybrid_to_height_levels_bad_h_type(h_type):
+    t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+    with pytest.raises(ValueError, match="h_type"):
+        vertical_array.interpolate_hybrid_to_height_levels(t, [500.0, 1500.0], t, q, zs, sp, A, B, h_type=h_type)
+
+
+@pytest.mark.parametrize("h_type", BAD_H_TYPES)
+def test_array_interpolate_pressure_to_height_levels_bad_h_type(h_type):
+    nlev = 5
+    data = np.linspace(300.0, 240.0, nlev).reshape(nlev, 1)
+    z = np.linspace(1000.0, 50000.0, nlev).reshape(nlev, 1)  # geopotential (m2/s2)
+    with pytest.raises(ValueError, match="h_type"):
+        vertical_array.interpolate_pressure_to_height_levels(data, [1000.0], z, zs=0.0, h_type=h_type)
+
+
+def test_array_hybrid_height_valid_h_types_do_not_raise():
+    # the two documented values must keep working (regression guard for the validation)
+    t, q, zs, sp, A, B = _hybrid_inputs(2, slice(-50, None))
+    for h_type in ["geometric", "geopotential"]:
+        for h_reference in ["ground", "sea"]:
+            h = vertical_array.height_on_hybrid_levels(t, q, zs, sp, A, B, h_type=h_type, h_reference=h_reference)
+            assert h.shape == t.shape
+
+
+# --- zs=None: only accepted where the computation does not use it ---
+
+
+H_COMBINATIONS = [
+    ("geometric", "ground"),
+    ("geometric", "sea"),
+    ("geopotential", "ground"),
+    ("geopotential", "sea"),
+]
+
+# the combinations that do not use zs (see the same dict in tests/vertical/test_vertical.py)
+ZS_UNUSED = {
+    "hybrid": [("geopotential", "ground")],
+    "pressure": [("geometric", "sea"), ("geopotential", "sea")],
+}
+
+ZS_REQUIRED = {
+    "hybrid": '"zs" must be provided unless "h_type" is "geopotential" and "h_reference" is "ground"',
+    "pressure": '"zs" must be provided when "h_reference" is "ground"',
+}
+
+
+def _pressure_inputs():
+    nlev = 5
+    data = np.linspace(300.0, 240.0, nlev * 2).reshape(nlev, 2)
+    z = np.linspace(1000.0, 50000.0, nlev * 2).reshape(nlev, 2)  # geopotential (m2/s2)
+    return data, np.array([2000.0, 5000.0]), z, np.array([100.0, 300.0])
+
+
+@pytest.mark.parametrize("kind", ["hybrid", "pressure"])
+@pytest.mark.parametrize("h_type,h_reference", H_COMBINATIONS)
+def test_array_zs_none(h_type, h_reference, kind):
+    """zs=None gives the same result where zs is unused and a ValueError where it is used."""
+    unused = (h_type, h_reference) in ZS_UNUSED[kind]
+
+    if kind == "hybrid":
+        t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+        calls = [
+            lambda z_: vertical_array.height_on_hybrid_levels(
+                t, q, z_, sp, A, B, h_type=h_type, h_reference=h_reference
+            ),
+            lambda z_: vertical_array.interpolate_hybrid_to_height_levels(
+                t, [500.0, 1500.0], t, q, z_, sp, A, B, h_type=h_type, h_reference=h_reference
+            ),
+        ]
+    else:
+        data, target, z, zs = _pressure_inputs()
+        calls = [
+            lambda z_: vertical_array.interpolate_pressure_to_height_levels(
+                data, target, z, z_, h_type=h_type, h_reference=h_reference
+            )
+        ]
+
+    for call in calls:
+        ref = call(zs)
+        if unused:
+            np.testing.assert_array_equal(call(None), ref)
+        else:
+            with pytest.raises(ValueError, match=ZS_REQUIRED[kind]):
+                call(None)
+
+
+def test_array_interpolate_pressure_to_height_levels_zs_none_default():
+    # the default zs=None with the default h_reference="ground" is an early ValueError
+    data, target, z, zs = _pressure_inputs()
+    with pytest.raises(ValueError, match=ZS_REQUIRED["pressure"]):
+        vertical_array.interpolate_pressure_to_height_levels(data, target, z)
+    with pytest.raises(ValueError, match=ZS_REQUIRED["pressure"]):
+        vertical_array.interpolate_pressure_to_height_levels(data, target, z, zs=None, h_type="geopotential")
+
+
+@pytest.mark.parametrize("h_reference", ["sea", "ground"])
+def test_array_zs_none_h_type_error_comes_first(h_reference):
+    # an unknown h_type is reported even when zs is missing: zs is never used before it is checked
+    t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+    with pytest.raises(ValueError, match="h_type"):
+        vertical_array.height_on_hybrid_levels(t, q, None, sp, A, B, h_type="geometrical", h_reference=h_reference)
+
+
+def test_array_zs_none_unknown_h_reference_error_comes_first():
+    # the same for an unknown h_reference: it is validated before the zs rule
+    t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+    with pytest.raises(ValueError, match="h_reference"):
+        vertical_array.height_on_hybrid_levels(t, q, None, sp, A, B, h_reference="bogus")

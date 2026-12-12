@@ -603,6 +603,92 @@ def test_high_level_vertical_profile_signatures():
 
 
 # -----------------------------------------------------------------------------
+# zs=None: accepted where the computation does not use it, an error where it does
+# -----------------------------------------------------------------------------
+
+# the position of zs in the arguments the CASES build for each function
+ZS_POSITION = {
+    "height_on_hybrid_levels": 2,
+    "interpolate_hybrid_to_height_levels": 4,
+    "interpolate_pressure_to_height_levels": 3,
+}
+
+# all the (h_type, h_reference) combinations
+H_COMBINATIONS = [
+    ("geometric", "ground"),
+    ("geometric", "sea"),
+    ("geopotential", "ground"),
+    ("geopotential", "sea"),
+]
+
+# the combinations that do not use zs: the hybrid functions do not need the surface
+# geopotential for the geopotential height above the ground, the pressure level function does
+# not need it at all above the sea level
+ZS_UNUSED = {
+    "height_on_hybrid_levels": [("geopotential", "ground")],
+    "interpolate_hybrid_to_height_levels": [("geopotential", "ground")],
+    "interpolate_pressure_to_height_levels": [("geometric", "sea"), ("geopotential", "sea")],
+}
+
+# the message of every implementation when zs is needed
+_ZS_HYBRID = '"zs" must be provided unless "h_type" is "geopotential" and "h_reference" is "ground"'
+_ZS_PRESSURE = '"zs" must be provided when "h_reference" is "ground"'
+ZS_REQUIRED = {
+    "height_on_hybrid_levels": _ZS_HYBRID,
+    "interpolate_hybrid_to_height_levels": _ZS_HYBRID,
+    "interpolate_pressure_to_height_levels": _ZS_PRESSURE,
+}
+
+
+def _zs_case(name, backend):
+    """The function, its arguments, the keywords without the height options and the position of zs."""
+    args, kwargs = CASES[name](_Form(backend))
+    kwargs = {k: v for k, v in kwargs.items() if k not in ["h_type", "h_reference"]}
+    return getattr(vertical_high_level, name), args, kwargs, ZS_POSITION[name]
+
+
+def _without_zs(args, i):
+    return args[:i] + (None,) + args[i + 1 :]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("name", sorted(ZS_POSITION))
+def test_high_level_zs_none_where_unused(name, backend):
+    """zs=None is accepted where zs is not used, and does not change the result."""
+    _skip_if_not_installed(backend)
+    func, args, kwargs, i = _zs_case(name, backend)
+
+    for h_type, h_reference in ZS_UNUSED[name]:
+        kw = dict(kwargs, h_type=h_type, h_reference=h_reference)
+        ref = func(*args, **kw)
+        res = func(*_without_zs(args, i), **kw)
+        assert _n_finite(res) > 0
+        _assert_same(res, ref, backend)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("name", sorted(ZS_POSITION))
+def test_high_level_zs_none_where_needed(name, backend):
+    """zs=None raises the same ValueError on every implementation where zs is used."""
+    _skip_if_not_installed(backend)
+    func, args, kwargs, i = _zs_case(name, backend)
+
+    for h_type, h_reference in H_COMBINATIONS:
+        if (h_type, h_reference) in ZS_UNUSED[name]:
+            continue
+        kw = dict(kwargs, h_type=h_type, h_reference=h_reference)
+        with pytest.raises(ValueError, match=ZS_REQUIRED[name]):
+            func(*_without_zs(args, i), **kw)
+
+
+def test_high_level_interpolate_pressure_to_height_levels_zs_none_default():
+    """The default h_reference is "ground", where zs is required: the default zs=None is an error."""
+    func, args, kwargs, i = _zs_case("interpolate_pressure_to_height_levels", "array")
+    with pytest.raises(ValueError, match=ZS_REQUIRED["interpolate_pressure_to_height_levels"]):
+        func(*args[:i], **kwargs)
+
+
+# -----------------------------------------------------------------------------
 # the deprecated za argument of interpolate_hybrid_to_height_levels
 # -----------------------------------------------------------------------------
 
@@ -649,7 +735,7 @@ def test_high_level_interpolate_hybrid_to_height_levels_zs_does_not_warn(backend
         assert [str(w.message) for w in record if "za" in str(w.message)] == []
 
 
-@pytest.mark.parametrize("backend", ["array", "xarray"])  # the FieldList implementation requires zs
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_high_level_interpolate_hybrid_to_height_levels_za_none(backend):
     # zs=None is valid (h_type="geopotential" and h_reference="ground"), so it is for za
     _skip_if_not_installed(backend)
@@ -984,3 +1070,120 @@ def test_high_level_extrapolate_below_surface_signatures():
     for name in EXTRAPOLATE_NAMES:
         params = list(inspect.signature(getattr(vertical_high_level, name)).parameters)
         assert params == ["t_sfc", "h_sfc", "p_sfc", "target_p", "vertical_dim", "column_keys"], name
+
+
+# -----------------------------------------------------------------------------
+# the array implementations take an array: a list or a number matches no implementation
+# -----------------------------------------------------------------------------
+
+CONVERTERS = [
+    "geopotential_height_from_geopotential",
+    "geopotential_from_geopotential_height",
+    "geopotential_height_from_geometric_height",
+    "geopotential_from_geometric_height",
+    "geometric_height_from_geopotential_height",
+    "geometric_height_from_geopotential",
+]
+
+# what the dispatcher says when the argument it checks is not one of the implemented types
+NO_DISPATCHER = "No dispatcher matched"
+
+
+@pytest.mark.parametrize("name", CONVERTERS)
+@pytest.mark.parametrize("z", [[1000.0, 10000.0], 1000.0], ids=["list", "number"])
+def test_high_level_converter_needs_an_array(name, z):
+    """The documented input is an array: a list or a number is not dispatched to an implementation."""
+    with pytest.raises(TypeError, match=NO_DISPATCHER):
+        getattr(vertical_high_level, name)(z)
+
+
+@pytest.mark.parametrize("value", ["list", "number"])
+@pytest.mark.parametrize("name", NAMES)
+def test_high_level_profile_input_is_not_array_like(name, value):
+    """The argument the profile functions dispatch on must be an array, not a list or a number."""
+    args, kwargs = CASES[name](_Form("array"))
+    first = np.asarray(args[0])
+    replacement = first.tolist() if value == "list" else float(first.ravel()[0])
+    args = (replacement,) + tuple(args[1:])
+
+    with pytest.raises(TypeError, match=NO_DISPATCHER):
+        getattr(vertical_high_level, name)(*args, **kwargs)
+
+
+def test_high_level_array_input_is_dispatched():
+    """The same calls do work with the arrays the implementations accept, also a 0D one."""
+    for z in [np.array([1000.0, 10000.0]), np.asarray(1000.0)]:
+        res = vertical_high_level.geopotential_height_from_geopotential(z)
+        np.testing.assert_allclose(res, z / constants.g, rtol=1e-12)
+
+    args, kwargs = CASES["pressure_on_hybrid_levels"](_Form("array"))
+    res = vertical_high_level.pressure_on_hybrid_levels(*args, **kwargs)
+    assert _n_finite(res) > 0
+
+
+# -----------------------------------------------------------------------------
+# a single Field as the dispatch argument: the FieldList implementation takes it
+# -----------------------------------------------------------------------------
+
+
+def _single_sp_field():
+    """The surface pressure of the SP case as a single Field."""
+    from earthkit.data import Field
+
+    sp = _Form("fieldlist").single(SP, "sp", "Pa")[0]
+    assert isinstance(sp, Field)
+    return sp
+
+
+@pytest.mark.skipif(NO_EKD, reason="EKD is not installed")
+@pytest.mark.parametrize("output", ["full", ["full", "delta"]], ids=["str", "list"])
+def test_high_level_pressure_on_hybrid_levels_single_field(output):
+    """A single Field sp is routed to the FieldList implementation, as the overload declares."""
+    from earthkit.data import Field, FieldList
+
+    kwargs = dict(A=HYB_A, B=HYB_B, levels=[2, 3], output=output)
+    sp = _single_sp_field()
+    impl = _backend_module("fieldlist").pressure_on_hybrid_levels
+
+    ref = impl(sp, **kwargs)
+    res = vertical_high_level.pressure_on_hybrid_levels(sp, **kwargs)
+
+    assert _n_finite(ref) > 0
+    _assert_same(res, ref, "fieldlist")
+    # as the FieldList holding only this Field
+    _assert_same(res, impl(FieldList.from_fields([sp]), **kwargs), "fieldlist")
+    # a Field gives a FieldList, like the FieldList implementation
+    for x in res if isinstance(res, tuple) else [res]:
+        assert isinstance(x, FieldList)
+        assert not isinstance(x, Field)
+
+
+@pytest.mark.skipif(NO_EKD, reason="EKD is not installed")
+def test_high_level_pressure_on_hybrid_levels_single_field_calls_the_fieldlist_module(recorder):
+    calls = recorder("fieldlist", "pressure_on_hybrid_levels")
+    sp = _single_sp_field()
+
+    assert vertical_high_level.pressure_on_hybrid_levels(sp, A=object(), B=object()) == "result"
+
+    ((args, kwargs),) = calls
+    assert args == (sp,)
+    # the same arguments the other implementations receive, the optional ones only when given
+    assert set(kwargs) == {"A", "B", "levels", "alpha_top", "output"}
+    assert "vertical_dim" not in kwargs
+    assert "column_keys" not in kwargs
+
+
+@pytest.mark.skipif(NO_EKD, reason="EKD is not installed")
+def test_high_level_pressure_on_hybrid_levels_single_field_options():
+    sp = _single_sp_field()
+    impl = _backend_module("fieldlist").pressure_on_hybrid_levels
+
+    # column_keys is forwarded
+    res = vertical_high_level.pressure_on_hybrid_levels(sp, A=HYB_A, B=HYB_B, column_keys=["time.step"])
+    _assert_same(res, impl(sp, A=HYB_A, B=HYB_B, column_keys=["time.step"]), "fieldlist")
+    with pytest.raises(ValueError, match="vertical"):
+        vertical_high_level.pressure_on_hybrid_levels(sp, A=HYB_A, B=HYB_B, column_keys=["vertical.level"])
+
+    # vertical_dim is not supported by the FieldList implementation, also for a Field
+    with pytest.raises(TypeError, match="vertical_dim"):
+        vertical_high_level.pressure_on_hybrid_levels(sp, A=HYB_A, B=HYB_B, vertical_dim=0)
