@@ -226,8 +226,9 @@ def test_pressure_on_hybrid_levels_core(vertical, index, xp, device):
 @pytest.mark.parametrize("xp, device", NAMESPACE_DEVICES)
 @pytest.mark.parametrize("index", [(slice(None), slice(None)), (slice(None), 0), (slice(None), 1)])
 def test_pressure_on_hybrid_levels_axis(vertical, index, xp, device):
-    # nondefault vertical axis for output
-    vertical_dim = 1
+    # nondefault vertical axis for output: axis 1 for a 2-D result, the last (and only) axis
+    # for a 1-D result (an axis that does not exist is rejected, see test_array_vertical.py)
+    vertical_dim = 1 if index[1] == slice(None) else -1
 
     sp = DATA_HYBRID_CORE.p_surf
     A = DATA_HYBRID_CORE.A
@@ -268,11 +269,10 @@ def test_pressure_on_hybrid_levels_axis(vertical, index, xp, device):
     assert delta.shape == input_shape + (nlev,)
     assert alpha.shape == input_shape + (nlev,)
 
-    if p_full.ndim > 1:
-        p_full = xp.moveaxis(p_full, vertical_dim, 0)
-        p_half = xp.moveaxis(p_half, vertical_dim, 0)
-        delta = xp.moveaxis(delta, vertical_dim, 0)
-        alpha = xp.moveaxis(alpha, vertical_dim, 0)
+    p_full = xp.moveaxis(p_full, vertical_dim, 0)
+    p_half = xp.moveaxis(p_half, vertical_dim, 0)
+    delta = xp.moveaxis(delta, vertical_dim, 0)
+    alpha = xp.moveaxis(alpha, vertical_dim, 0)
 
     tolerance = Tolerance({
         "p_full": {64: (1e-8, 1e-6)},
