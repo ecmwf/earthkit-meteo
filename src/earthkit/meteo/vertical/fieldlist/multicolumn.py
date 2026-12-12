@@ -50,8 +50,10 @@ from .columns import (
     _as_fieldlist,
     _check_column_keys,
     _GridDigests,
+    _LazyColumns,
     _match_key,
     _read_field,
+    _Values,
     match_columns,
     match_fields,
     match_targets,
@@ -127,22 +129,6 @@ def _levels(fields: Any) -> NDArray[Any]:
         return np.asarray(fields.get("vertical.level"), dtype=float)
     except (TypeError, ValueError):
         return np.full(len(fields), np.nan)
-
-
-class _Values:
-    """Values of the fields, a field reused by consecutive columns is read once."""
-
-    def __init__(self, items: list[Any]) -> None:
-        self.items = items
-        self._last: tuple[Any, Any] | None = None
-
-    def get(self, i: int) -> Any:
-        item = self.items[i]
-        if not isinstance(item, Field):
-            return item
-        if self._last is None or self._last[0] is not item:
-            self._last = (item, item.to_numpy(copy=False))
-        return self._last[1]
 
 
 def _match_targets(columns: list[Column], target: Any, name: str, column_keys: list[str] | None) -> list[Any]:
@@ -232,7 +218,7 @@ def iter_columns(
 def _iter(
     columns: list[Column],
     single_level: bool,
-    profiles: dict[str, list[NDArray[Any]] | None],
+    profiles: dict[str, _LazyColumns | None],
     singles: dict[str, _Values],
     targets: dict[str, list[Any]],
 ) -> Iterator[ColumnInputs]:

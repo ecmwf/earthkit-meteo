@@ -759,6 +759,50 @@ def test_match_columns_errors():
         match_columns(two, _fl(p), "p")
 
 
+def test_match_columns_partner_values_are_read_lazily(monkeypatch):
+    import weakref
+
+    from earthkit.meteo.vertical.fieldlist import columns as mod
+    from earthkit.meteo.vertical.fieldlist.columns import match_columns, split_columns
+
+    levels = (300, 500)
+    steps = (0 * HOURS, 6 * HOURS, 12 * HOURS)
+    columns = split_columns(_fl(sum((_column(levels, step=s) for s in steps), [])), "data")
+    assert len(columns) == 3
+    p = _fl(sum((_pressure_column(levels, step=s) for s in steps), []))
+
+    reads = []  # the data columns whose partner was converted to numpy, in order of read
+    refs = []  # weak references to the arrays that were read
+    peak = [0]  # maximum number of partner arrays alive at once
+
+    class CountingValues(mod._Values):
+        def get(self, i):
+            item = self.items[i]
+            fresh = self._last is None or self._last[0] is not item
+            v = super().get(i)
+            if fresh:
+                reads.append(i)
+                refs.append(weakref.ref(v))
+            peak[0] = max(peak[0], sum(1 for r in refs if r() is not None))
+            return v
+
+    monkeypatch.setattr(mod, "_Values", CountingValues)
+
+    values = match_columns(columns, p, "p")
+    # matching and checking all the columns only uses the metadata: nothing is read yet
+    assert reads == []
+
+    for i in range(len(values)):
+        assert values[i].shape == (2,) + SHAPE
+
+    # each partner is converted when it is first accessed and dropped when the next one is
+    # read: between two accesses at most one partner array is alive, whatever the number
+    # of columns
+    assert reads == [0, 1, 2]
+    assert peak[0] == 1
+    assert [r() is not None for r in refs] == [False, False, True]
+
+
 # --------------------------------------------------------------------------------------
 # match_fields
 # --------------------------------------------------------------------------------------

@@ -361,7 +361,7 @@ def _check_keys_read(name: str, column_keys: list[str], read: set) -> None:
     A key that cannot be read (e.g. a misspelling) is None in every field: it cannot separate
     anything and all the fields would be merged into a single column, with no error. Keys with
     no value in any field are only allowed for the partners of a match, which can have no
-    identity at all (:func:`_pick_index`).
+    identity at all (:class:`_Picker`).
     """
     missing = [k for k in column_keys if k not in read]
     if missing:
@@ -554,39 +554,108 @@ def _split(fl: Any, name: str, column_keys: list[str] | None, coordinate: bool) 
 # --------------------------------------------------------------------------------------
 
 
-def _compatible(a: tuple, b: tuple) -> bool:
+def _compatible(da: dict, db: dict) -> bool:
     """Whether two association identities are equal, ignoring the keys that are None or missing."""
-    da = dict(a)
-    db = dict(b)
     for k in da.keys() & db.keys():
         if da[k] is not None and db[k] is not None and da[k] != db[k]:
             return False
     return True
 
 
-def _pick_index(keys: list[tuple], data: Column, name: str, noun: str = "column", prefer_specific: bool = False) -> int:
-    """Return the index of the association identity in ``keys`` that pairs with the data column.
+class _Picker:
+    """Pairing of the data columns with a list of association identities, prepared once.
 
-    A single identity is used for every data column, without comparing it. Otherwise exactly one
+    ``keys`` are the identities of the partners (columns, field sets or target sets), in
+    order. :meth:`pick` returns the index of the one that pairs with a data column. A single
+    identity is used for every data column, without comparing it. Otherwise exactly one
     identity must be compatible with the one of the data column. With ``prefer_specific`` an
-    identity without any value (e.g. fields without time and ensemble, when the column keys are
-    only time keys) is used only when no other identity is compatible.
-    """
-    if len(keys) == 1:
-        return 0
+    identity without any value (e.g. fields without time and ensemble, when the column keys
+    are only time keys) is used only when no other identity is compatible.
 
-    found = [i for i, k in enumerate(keys) if _compatible(data.match_key, k)]
-    if prefer_specific and len(found) > 1:
-        found = [i for i in found if any(v is not None for _, v in keys[i])] or found
-    if len(found) != 1:
-        options = "; ".join(_describe(keys[i]) for i in (found or range(len(keys))))
-        problem = f"has no matching {noun}" if not found else f"has {len(found)} matching {noun}s"
-        raise ValueError(
-            f'"{name}" holds {len(keys)} {noun}s. The data column {_describe(data.key)} {problem} in '
-            f'"{name}": exactly one is needed, with the same time, ensemble, grid and experiment metadata. '
-            f"{'Candidates' if found else f'Available {noun}s'}: {options}."
-        )
-    return found[0]
+    The identities are turned into dicts once, for the None-tolerant scan. When all of them
+    are complete (same key names everywhere and no value is None) and distinct, an identity
+    exactly equal to the one of a data column cannot be compatible with any other one: a
+    dictionary lookup then returns the partner without scanning the identities.
+    """
+
+    def __init__(self, keys: list[tuple], name: str, noun: str = "column", prefer_specific: bool = False) -> None:
+        self.keys = keys
+        self.name = name
+        self.noun = noun
+        self.prefer_specific = prefer_specific
+        self.dicts = [dict(k) for k in keys]
+        self.exact: dict[tuple, int] = {}
+        if len(keys) > 1:
+            names = {tuple(n for n, _ in key) for key in keys}
+            if len(names) == 1 and len(set(keys)) == len(keys) and all(v is not None for key in keys for _, v in key):
+                self.exact = {key: i for i, key in enumerate(keys)}
+
+    def pick(self, data: Column) -> int:
+        """Return the index of the identity that pairs with the data column ``data``."""
+        if len(self.keys) == 1:
+            return 0
+
+        if self.exact:
+            index = self.exact.get(data.match_key)
+            if index is not None:
+                return index
+
+        da = dict(data.match_key)
+        found = [i for i, db in enumerate(self.dicts) if _compatible(da, db)]
+        if self.prefer_specific and len(found) > 1:
+            found = [i for i in found if any(v is not None for _, v in self.keys[i])] or found
+        if len(found) != 1:
+            keys = self.keys
+            options = "; ".join(_describe(keys[i]) for i in (found or range(len(keys))))
+            problem = f"has no matching {self.noun}" if not found else f"has {len(found)} matching {self.noun}s"
+            raise ValueError(
+                f'"{self.name}" holds {len(keys)} {self.noun}s. The data column {_describe(data.key)} {problem} in '
+                f'"{self.name}": exactly one is needed, with the same time, ensemble, grid and experiment metadata. '
+                f"{'Candidates' if found else f'Available {self.noun}s'}: {options}."
+            )
+        return found[0]
+
+
+class _Values:
+    """Values of fields or field lists, an item reused by consecutive columns is read once."""
+
+    def __init__(self, items: list[Any]) -> None:
+        self.items = items
+        self._last: tuple[Any, Any] | None = None
+
+    def get(self, i: int) -> Any:
+        item = self.items[i]
+        if not isinstance(item, (Field, FieldList)):
+            return item
+        if self._last is None or self._last[0] is not item:
+            self._last = (item, item.to_numpy(copy=False))
+        return self._last[1]
+
+
+class _LazyColumns(list):
+    """The values of partner columns matched to the data columns, read one column at a time.
+
+    A list with one element per data column, as returned by :func:`match_columns`: accessing
+    the element of a data column returns the numpy values of its partner column. The partner
+    fields are only converted to numpy when they are accessed, not when the columns are
+    matched and checked (which uses the metadata only), and only the last read column is
+    kept (:class:`_Values`): a run over many columns holds one partner at a time instead of
+    all of them, while consecutive data columns sharing a partner share its array.
+    """
+
+    def __init__(self, fields: list[FieldList]) -> None:
+        # the list itself holds the FieldList views of the partners: their values are read by __getitem__
+        super().__init__(fields)
+        self._values = _Values(fields)
+
+    def __getitem__(self, index: Any) -> Any:
+        if isinstance(index, slice):
+            return [self._values.get(i) for i in range(*index.indices(len(self)))]
+        return self._values.get(index)
+
+    def __iter__(self) -> Any:
+        for i in range(len(self)):
+            yield self[i]
 
 
 def match_columns(
@@ -595,7 +664,7 @@ def match_columns(
     name: str,
     column_keys: list[str] | None = None,
     interfaces: bool = True,
-) -> list[NDArray[Any]]:
+) -> _LazyColumns:
     r"""Pair the columns of a coordinate FieldList with data columns and return their values.
 
     ``fl`` (e.g. pressure, height or density) is split into columns, but not like the data:
@@ -635,7 +704,10 @@ def match_columns(
     -------
     list of ndarray
         For each data column, in the same order, the values of the coordinate column with the
-        vertical axis first (sorted by level).
+        vertical axis first (sorted by level). The values are read lazily, column by column:
+        a coordinate column is converted to numpy only when it is accessed and only the last
+        accessed column is kept, so that a run over many data columns never holds all the
+        coordinates at once (see :class:`_LazyColumns`).
 
     Raises
     ------
@@ -643,21 +715,22 @@ def match_columns(
         If ``fl`` is not valid (see :func:`split_columns`; a coordinate column with several
         level types or duplicate levels is an error too), if a data column has no or more than
         one coordinate column or if the number of fields or the levels of its coordinate column do
-        not match the data column.
+        not match the data column. All the checks are made with metadata only, before any field
+        value is read.
     """
     columns = _split(fl, name, column_keys, coordinate=True)
 
-    cache: dict[int, NDArray[Any]] = {}
-    out = []
+    # the identities are read once and every data column is checked with metadata only,
+    # before any partner value is converted to numpy: the returned sequence reads the
+    # values column by column
+    picker = _Picker([c.match_key for c in columns], name)
+    fields = []
     for col in data_columns:
-        index = _pick_index([c.match_key for c in columns], col, name)
-
+        index = picker.pick(col)
         coord = columns[index].fields
         _check_coordinate(coord, name, col, interfaces, described=len(data_columns) > 1)
-        if index not in cache:
-            cache[index] = coord.to_numpy(copy=False)
-        out.append(cache[index])
-    return out
+        fields.append(coord)
+    return _LazyColumns(fields)
 
 
 def _levels(fl: FieldList) -> NDArray[Any]:
@@ -805,10 +878,11 @@ def match_fields(
 
     fl, keys, groups = _group_fields(fl, name, column_keys)
 
+    picker = _Picker(keys, name, "field set", prefer_specific=True)
     cache: dict[int, Field] = {}
     out = []
     for col in data_columns:
-        index = _pick_index(keys, col, name, "field set", prefer_specific=True)
+        index = picker.pick(col)
         if index not in cache:
             _check_single_level(fl, name, col, keys[index], groups[index], described=len(data_columns) > 1)
             cache[index] = fl[groups[index].indices[0]]
@@ -862,10 +936,11 @@ def match_targets(
     """
     fl, keys, groups = _group_fields(fl, name, column_keys)
 
+    picker = _Picker(keys, name, "target set", prefer_specific=True)
     cache: dict[int, FieldList] = {}
     out = []
     for col in data_columns:
-        index = _pick_index(keys, col, name, "target set", prefer_specific=True)
+        index = picker.pick(col)
         if index not in cache:
             cache[index] = fl[groups[index].indices]
         out.append(cache[index])
