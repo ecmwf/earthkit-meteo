@@ -23,6 +23,26 @@ from .. import array
 from ..array.vertical import _check_zs
 from .multicolumn import collect, column_fieldlist, iter_columns
 
+__all__ = [
+    "geopotential_height_from_geopotential",
+    "geopotential_from_geopotential_height",
+    "geopotential_height_from_geometric_height",
+    "geopotential_from_geometric_height",
+    "geometric_height_from_geopotential_height",
+    "geometric_height_from_geopotential",
+    "pressure_on_hybrid_levels",
+    "relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta",
+    "relative_geopotential_thickness_on_hybrid_levels",
+    "geopotential_on_hybrid_levels",
+    "height_on_hybrid_levels",
+    "interpolate_hybrid_to_pressure_levels",
+    "interpolate_hybrid_to_height_levels",
+    "interpolate_pressure_to_height_levels",
+    "interpolate_monotonic",
+    "extrapolate_temperature_to_pressure_levels_below_surface",
+    "extrapolate_geopotential_to_pressure_levels_below_surface",
+]
+
 
 def _check_fields(*, optional: tuple[str, ...] = (), **inputs: object) -> None:
     """Check that the (required) inputs are a Field or a FieldList.
@@ -108,7 +128,7 @@ def geopotential_height_from_geopotential(
     Parameters
     ----------
     z: FieldList|Field
-        Geopotential (m2/s2).
+        Geopotential (m^2/s^2).
 
     Returns
     -------
@@ -147,7 +167,7 @@ def geopotential_from_geopotential_height(
     Returns
     -------
     FieldList|Field
-        Geopotential (m2/s2). The result has the same type as the input
+        Geopotential (m^2/s^2). The result has the same type as the input
         (FieldList or Field).
 
     Notes
@@ -224,7 +244,7 @@ def geopotential_from_geometric_height(
     Returns
     -------
     FieldList|Field
-        Geopotential (m2/s2). The result has the same type as the input
+        Geopotential (m^2/s^2). The result has the same type as the input
         (FieldList or Field).
 
     Notes
@@ -301,7 +321,7 @@ def geometric_height_from_geopotential(
     Parameters
     ----------
     z: FieldList|Field
-        Geopotential (m2/s2).
+        Geopotential (m^2/s^2).
     R_earth: float, optional
         Average radius of the Earth (m).
 
@@ -564,7 +584,7 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
     Returns
     -------
     FieldList
-        Geopotential thickness (m2/s2) between the surface and hybrids
+        Geopotential thickness (m^2/s^2) between the surface and hybrids
         full-levels. The columns are in the order they first appear in ``t``. The fields of each
         column are sorted by their hybrid level number in ascending order and their metadata is
         copied from the first (lowest level) field of the column.
@@ -670,7 +690,7 @@ def relative_geopotential_thickness_on_hybrid_levels(
     Returns
     -------
     FieldList
-        Geopotential thickness (m2/s2) between the surface and hybrid
+        Geopotential thickness (m^2/s^2) between the surface and hybrid
         full-levels. The columns are in the order they first appear in ``t``. The fields of each
         column are sorted by
         their hybrid level number in ascending order (from the top of the atmosphere
@@ -762,7 +782,7 @@ def geopotential_on_hybrid_levels(
         column it is used for every column of ``t``, otherwise each column of ``t`` is paired with
         the column of ``q`` with the same time, ensemble, grid and experiment metadata.
     zs: FieldList|Field
-        Surface geopotential (m2/s2). Can be a single Field or a FieldList. A single field is
+        Surface geopotential (m^2/s^2). Can be a single Field or a FieldList. A single field is
         used for every column of ``t``. Otherwise it must have exactly one field for each column
         of ``t``, paired by the same time, ensemble, grid and experiment metadata.
     sp: FieldList|Field
@@ -792,7 +812,7 @@ def geopotential_on_hybrid_levels(
     Returns
     -------
     FieldList
-        Geopotential (m2/s2) on hybrid full-levels. The columns are in the order they first
+        Geopotential (m^2/s^2) on hybrid full-levels. The columns are in the order they first
         appear in ``t``. The fields of each column are sorted by
         their hybrid level number in ascending order (from the top of the atmosphere
         towards the surface) and their metadata is copied from the first (lowest level) field
@@ -886,7 +906,7 @@ def height_on_hybrid_levels(
         column it is used for every column of ``t``, otherwise each column of ``t`` is paired with
         the column of ``q`` with the same time, ensemble, grid and experiment metadata.
     zs: FieldList|Field|None
-        Surface geopotential (m2/s2). Can be a single Field or a FieldList. A single field is
+        Surface geopotential (m^2/s^2). Can be a single Field or a FieldList. A single field is
         used for every column of ``t``. Otherwise it must have exactly one field for each column
         of ``t``, paired by the same time, ensemble, grid and experiment metadata. Not used, and
         can be None, when ``h_type`` is ``"geopotential"`` and ``h_reference`` is ``"ground"``.
@@ -1221,7 +1241,7 @@ def interpolate_hybrid_to_height_levels(
         Specific humidity on hybrid full-levels (kg/kg). Must have the same columns and levels as
         ``data``, the level ordering can be different. Paired with the columns of ``data`` like ``t``.
     zs: FieldList|Field|None
-        Surface geopotential (m2/s2). Can be a single Field or a FieldList. A single field is used
+        Surface geopotential (m^2/s^2). Can be a single Field or a FieldList. A single field is used
         for every column of ``data``. Otherwise it must have exactly one field for each column of
         ``data``, paired by the same time, ensemble, grid and experiment metadata. Not used, and
         can be None, when ``h_type`` is "geopotential" and ``h_reference`` is "ground". Required
@@ -1409,12 +1429,12 @@ def interpolate_pressure_to_height_levels(
         is paired with the target fields with the same time, ensemble, grid and experiment
         metadata, which can be any number of fields in any order.
     z: FieldList
-        Geopotential (m2/s2) on the same pressure levels as ``data``. Must have the same columns
+        Geopotential (m^2/s^2) on the same pressure levels as ``data``. Must have the same columns
         and levels as ``data``, the level ordering can be different. When it holds a single column
         it is used for every column of ``data``, otherwise each column of ``data`` is paired with
         the column of ``z`` with the same time, ensemble, grid and experiment metadata.
     zs: FieldList|Field|None, optional
-        Surface geopotential (m2/s2). Can be a number, a single Field or a FieldList. A single
+        Surface geopotential (m^2/s^2). Can be a number, a single Field or a FieldList. A single
         field is used for every column of ``data``. Otherwise it must have exactly one field for
         each column of ``data``, paired by the same time, ensemble, grid and experiment metadata.
         Only used, and therefore required (cannot be None), when ``h_reference`` is "ground".
@@ -1878,7 +1898,7 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     Returns
     -------
     FieldList|Field
-        Geopotential (m2/s2) on the target pressures. A Field when ``t_sfc`` is a single Field and
+        Geopotential (m^2/s^2) on the target pressures. A Field when ``t_sfc`` is a single Field and
         ``target_p`` a single number, otherwise a FieldList. The fields are in the order the
         fields of ``t_sfc`` first appear, and for each of them in the order of its target pressures.
         The level type of the output is pressure, and the level is set to the target pressure

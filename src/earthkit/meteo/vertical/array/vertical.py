@@ -18,6 +18,30 @@ from numpy.typing import ArrayLike, NDArray
 
 from earthkit.meteo import constants
 
+__all__ = [
+    # the deprecated functions are kept here until they are removed
+    "pressure_at_model_levels",
+    "relative_geopotential_thickness",
+    "pressure_at_height_levels",
+    "geopotential_height_from_geopotential",
+    "geopotential_from_geopotential_height",
+    "geopotential_height_from_geometric_height",
+    "geopotential_from_geometric_height",
+    "geometric_height_from_geopotential_height",
+    "geometric_height_from_geopotential",
+    "pressure_on_hybrid_levels",
+    "relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta",
+    "relative_geopotential_thickness_on_hybrid_levels",
+    "geopotential_on_hybrid_levels",
+    "height_on_hybrid_levels",
+    "interpolate_hybrid_to_pressure_levels",
+    "interpolate_hybrid_to_height_levels",
+    "interpolate_pressure_to_height_levels",
+    "interpolate_monotonic",
+    "extrapolate_temperature_to_pressure_levels_below_surface",
+    "extrapolate_geopotential_to_pressure_levels_below_surface",
+]
+
 
 @deprecation.deprecated(deprecated_in="1.0.0", details="Use pressure_on_hybrid_levels instead.")
 def pressure_at_model_levels(
@@ -170,7 +194,7 @@ def relative_geopotential_thickness(alpha: ArrayLike, delta: ArrayLike, t: Array
     Returns
     -------
     array-like
-        Geopotential thickness (m2/s2) of hybrid (IFS model) full-levels with respect to the surface
+        Geopotential thickness (m^2/s^2) of hybrid (IFS model) full-levels with respect to the surface
 
 
     See Also
@@ -333,7 +357,7 @@ def geopotential_height_from_geopotential(z: ArrayLike) -> ArrayLike:
     Parameters
     ----------
     z : ArrayLike
-        Geopotential (m2/s2)
+        Geopotential (m^2/s^2)
 
     Returns
     -------
@@ -355,7 +379,7 @@ def geopotential_height_from_geopotential(z: ArrayLike) -> ArrayLike:
 
 
 def geopotential_from_geopotential_height(gh: ArrayLike) -> ArrayLike:
-    r"""Compute geopotential height from geopotential.
+    r"""Compute geopotential from geopotential height.
 
     Parameters
     ----------
@@ -365,14 +389,14 @@ def geopotential_from_geopotential_height(gh: ArrayLike) -> ArrayLike:
     Returns
     -------
     ArrayLike
-        Geopotential height (m)
+        Geopotential (m^2/s^2)
 
 
     The computation is based on the following definition:
 
     .. math::
 
-        z = gh  g
+        z = gh \cdot g
 
     where :math:`g` is the gravitational acceleration on the surface of
     the Earth (see :py:attr:`earthkit.meteo.constants.g`)
@@ -401,7 +425,7 @@ def geopotential_height_from_geometric_height(h: ArrayLike, R_earth: float = con
 
     .. math::
 
-        gh = \frac{h  R_{earth}}{R_{earth} + h}
+        gh = \frac{h \cdot R_{earth}}{R_{earth} + h}
 
     where :math:`R_{earth}` is the average radius of the Earth (see :py:attr:`earthkit.meteo.constants.R_earth`)
     """
@@ -422,14 +446,14 @@ def geopotential_from_geometric_height(h: ArrayLike, R_earth: float = constants.
     Returns
     -------
     ArrayLike
-        Geopotential (m2/s2)
+        Geopotential (m^2/s^2)
 
 
     The computation is based on the following formula:
 
     .. math::
 
-        z = \frac{h  g  R_{earth}}{R_{earth} + h}
+        z = \frac{h \cdot g \cdot R_{earth}}{R_{earth} + h}
 
     where
 
@@ -461,7 +485,7 @@ def geometric_height_from_geopotential_height(gh: ArrayLike, R_earth: float = co
 
     .. math::
 
-        h = \frac{R_{earth}  gh}{R_{earth} - gh}
+        h = \frac{R_{earth} \cdot gh}{R_{earth} - gh}
 
     where :math:`R_{earth}` is the average radius of the Earth (see :py:attr:`earthkit.meteo.constants.R_earth`)
     """
@@ -475,7 +499,7 @@ def geometric_height_from_geopotential(z: ArrayLike, R_earth: float = constants.
     Parameters
     ----------
     z : ArrayLike
-        Geopotential (m2/s2)
+        Geopotential (m^2/s^2)
     R_earth : float
         Average radius of the Earth (m)
 
@@ -489,7 +513,7 @@ def geometric_height_from_geopotential(z: ArrayLike, R_earth: float = constants.
 
     .. math::
 
-        h = \frac{R_{earth} \frac{z}{g}}{R_{earth} - \frac{z}{g}}
+        h = \frac{R_{earth} \cdot \frac{z}{g}}{R_{earth} - \frac{z}{g}}
 
     where
 
@@ -835,7 +859,7 @@ def _compute_relative_geopotential_thickness_on_hybrid_levels(
     Returns
     -------
     array-like
-        Geopotential thickness (m2/s2) between the surface and hybrid full-levels.
+        Geopotential thickness (m^2/s^2) between the surface and hybrid full-levels.
         The axis corresponding to the vertical coordinate (hybrid levels) is defined
         by the ``vertical_dim`` parameter.
 
@@ -916,7 +940,7 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
     Returns
     -------
     ArrayLike
-        Geopotential thickness (m2/s2) between the surface and hybrid full-levels.
+        Geopotential thickness (m^2/s^2) between the surface and hybrid full-levels.
         The axis corresponding to the vertical coordinate (hybrid levels) is defined
         by the ``vertical_dim`` parameter.
 
@@ -1009,7 +1033,7 @@ def relative_geopotential_thickness_on_hybrid_levels(
     Returns
     -------
     ArrayLike
-        Geopotential thickness (m2/s2) between the surface and hybrid full-levels. The
+        Geopotential thickness (m^2/s^2) between the surface and hybrid full-levels. The
         axis corresponding to the vertical coordinate (hybrid levels) is defined by the
         ``vertical_dim`` parameter.
 
@@ -1097,7 +1121,7 @@ def geopotential_on_hybrid_levels(
         Specific humidity on hybrid full-levels (kg/kg). Must have the
         same shape, level range and order as ``t``.
     zs : ArrayLike
-        Surface geopotential (m2/s2).
+        Surface geopotential (m^2/s^2).
     sp : ArrayLike
         Surface pressure (Pa).
     A : ArrayLike
@@ -1120,7 +1144,7 @@ def geopotential_on_hybrid_levels(
     Returns
     -------
     ArrayLike
-        Geopotential (m2/s2) on hybrid full-levels. The axis corresponding to the vertical
+        Geopotential (m^2/s^2) on hybrid full-levels. The axis corresponding to the vertical
         coordinate (hybrid levels) is defined by the ``vertical_dim`` parameter.
 
 
@@ -1215,7 +1239,7 @@ def height_on_hybrid_levels(
         Specific humidity on hybrid full-levels (kg/kg). Must have the
         same shape, level range and order as ``t``.
     zs : ArrayLike|None
-        Surface geopotential (m2/s2). Not used, and can be None, when ``h_type`` is
+        Surface geopotential (m^2/s^2). Not used, and can be None, when ``h_type`` is
         "geopotential" and ``h_reference`` is "ground". Required otherwise.
     sp : ArrayLike
         Surface pressure (Pa).
@@ -1551,7 +1575,7 @@ def interpolate_hybrid_to_height_levels(
         Specific humidity on hybrid full-levels (kg/kg). Must have the
         same shape, level range and order as ``t``.
     zs : ArrayLike|None
-        Surface geopotential (m2/s2). The shape
+        Surface geopotential (m^2/s^2). The shape
         must be compatible with the non-vertical dimensions of ``t`` and ``q``. Not used, and can
         be None, when ``h_type`` is "geopotential" and ``h_reference`` is "ground". Required
         otherwise.
@@ -1711,9 +1735,9 @@ def interpolate_pressure_to_height_levels(
         the other axes/dimensions must match those of ``data``. The type of the height and
         the reference level are defined by ``h_type`` and ``h_reference``.
     z : ArrayLike
-        Geopotential (m2/s2) on the same pressure levels as ``data``.
+        Geopotential (m^2/s^2) on the same pressure levels as ``data``.
     zs : ArrayLike|None
-        Surface geopotential (m2/s2). The shape must be compatible with the non-vertical
+        Surface geopotential (m^2/s^2). The shape must be compatible with the non-vertical
         dimensions of ``data`` and ``z``. Only used, and therefore required (cannot be None),
         when ``h_reference`` is "ground".
     h_type : {"geometric", "geopotential"}, default="geometric"
@@ -2087,7 +2111,7 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     Returns
     -------
     ArrayLike
-        Geopotential (m2/s2) on the target pressure(s).
+        Geopotential (m^2/s^2) on the target pressure(s).
 
 
     The computation implements the FULL-POS scheme [FULL-POS-CY46T1R1]_:

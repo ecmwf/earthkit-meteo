@@ -17,6 +17,8 @@ from numpy.typing import ArrayLike
 
 from earthkit.meteo import constants
 
+__all__ = ["vertical_integral_pressure", "vertical_integral_height"]
+
 
 def _vertical_axis(xp: Any, data: ArrayLike, vertical_dim: int) -> int:
     """Return the non-negative position of the vertical axis of ``data``."""

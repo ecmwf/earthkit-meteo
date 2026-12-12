@@ -34,6 +34,32 @@ if TYPE_CHECKING:
 # "array-like". "Any" keeps the annotations of the dispatch arguments permissive.
 ArrayLike: TypeAlias = Any
 
+__all__ = [
+    "geopotential_height_from_geopotential",
+    "geopotential_from_geopotential_height",
+    "geopotential_height_from_geometric_height",
+    "geopotential_from_geometric_height",
+    "geometric_height_from_geopotential_height",
+    "geometric_height_from_geopotential",
+    "hybrid_level_parameters",
+    "pressure_on_hybrid_levels",
+    "relative_geopotential_thickness_on_hybrid_levels",
+    "relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta",
+    "geopotential_on_hybrid_levels",
+    "height_on_hybrid_levels",
+    "interpolate_hybrid_to_pressure_levels",
+    "interpolate_hybrid_to_height_levels",
+    "interpolate_pressure_to_height_levels",
+    "interpolate_monotonic",
+    "interpolate_to_pressure_levels",
+    "interpolate_sleve_to_coord_levels",
+    "interpolate_sleve_to_theta_levels",
+    "extrapolate_temperature_to_pressure_levels_below_surface",
+    "extrapolate_geopotential_to_pressure_levels_below_surface",
+    "vertical_integral_pressure",
+    "vertical_integral_height",
+]
+
 
 def _add_optional(kwargs: dict, **optional: Any) -> None:
     """Add the optional keyword arguments to ``kwargs`` when they are not None.
@@ -89,7 +115,7 @@ def geopotential_height_from_geopotential(
     Parameters
     ----------
     z : array | xarray.DataArray | FieldList
-        Geopotential (m2/s2).
+        Geopotential (m^2/s^2).
 
     Returns
     -------
@@ -112,9 +138,9 @@ def geopotential_height_from_geopotential(
     :func:`geopotential_height_from_geopotential` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.geopotential_height_from_geopotential` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.geopotential_height_from_geopotential` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.geopotential_height_from_geopotential` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.geopotential_height_from_geopotential` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.geopotential_height_from_geopotential` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.geopotential_height_from_geopotential` for FieldList
 
     The function returns an object of the same type as the input arguments.
     """
@@ -146,7 +172,7 @@ def geopotential_from_geopotential_height(
     Returns
     -------
     array | xarray.DataArray | FieldList
-        Geopotential (m2/s2).
+        Geopotential (m^2/s^2).
 
 
     The computation is based on the following definition:
@@ -164,9 +190,9 @@ def geopotential_from_geopotential_height(
     :func:`geopotential_from_geopotential_height` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.geopotential_from_geopotential_height` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.geopotential_from_geopotential_height` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.geopotential_from_geopotential_height` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.geopotential_from_geopotential_height` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.geopotential_from_geopotential_height` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.geopotential_from_geopotential_height` for FieldList
 
     The function returns an object of the same type as the input arguments.
     """
@@ -228,9 +254,9 @@ def geopotential_height_from_geometric_height(
     :func:`geopotential_height_from_geometric_height` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.geopotential_height_from_geometric_height` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.geopotential_height_from_geometric_height` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.geopotential_height_from_geometric_height` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.geopotential_height_from_geometric_height` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.geopotential_height_from_geometric_height` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.geopotential_height_from_geometric_height` for FieldList
 
     The function returns an object of the same type as the input arguments.
     """
@@ -276,7 +302,7 @@ def geopotential_from_geometric_height(
     Returns
     -------
     array | xarray.DataArray | FieldList
-        Geopotential (m2/s2).
+        Geopotential (m^2/s^2).
 
 
     The computation is based on the following formula:
@@ -298,9 +324,9 @@ def geopotential_from_geometric_height(
     :func:`geopotential_from_geometric_height` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.geopotential_from_geometric_height` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.geopotential_from_geometric_height` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.geopotential_from_geometric_height` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.geopotential_from_geometric_height` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.geopotential_from_geometric_height` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.geopotential_from_geometric_height` for FieldList
 
     The function returns an object of the same type as the input arguments.
     """
@@ -362,9 +388,9 @@ def geometric_height_from_geopotential_height(
     :func:`geometric_height_from_geopotential_height` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.geometric_height_from_geopotential_height` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.geometric_height_from_geopotential_height` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.geometric_height_from_geopotential_height` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.geometric_height_from_geopotential_height` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.geometric_height_from_geopotential_height` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.geometric_height_from_geopotential_height` for FieldList
 
     The function returns an object of the same type as the input arguments.
     """
@@ -403,7 +429,7 @@ def geometric_height_from_geopotential(
     Parameters
     ----------
     z : array | xarray.DataArray | FieldList
-        Geopotential (m2/s2).
+        Geopotential (m^2/s^2).
     R_earth : float, optional
         Average radius of the Earth (m). Default is :data:`earthkit.meteo.constants.R_earth`.
 
@@ -432,9 +458,9 @@ def geometric_height_from_geopotential(
     :func:`geometric_height_from_geopotential` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.geometric_height_from_geopotential` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.geometric_height_from_geopotential` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.geometric_height_from_geopotential` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.geometric_height_from_geopotential` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.geometric_height_from_geopotential` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.geometric_height_from_geopotential` for FieldList
 
     The function returns an object of the same type as the input arguments.
     """
@@ -470,7 +496,7 @@ def hybrid_level_parameters(n_levels: int, model: str = "ifs") -> "tuple[ArrayLi
     ---------------
     :func:`hybrid_level_parameters` calls the following implementation:
 
-    - :py:meth:`earthkit.meteo.vertical.array.hybrid_level_parameters` for an array
+    - :py:func:`earthkit.meteo.vertical.array.hybrid_level_parameters` for an array
     """
     from earthkit.meteo.vertical.array import hybrid
 
@@ -573,7 +599,7 @@ def pressure_on_hybrid_levels(
 
     column_keys : list of str | None, optional
         Only for FieldList/Field input. Metadata keys (as in :py:meth:`earthkit.data.Field.get`).
-        See :py:meth:`earthkit.meteo.vertical.fieldlist.pressure_on_hybrid_levels`
+        See :py:func:`earthkit.meteo.vertical.fieldlist.pressure_on_hybrid_levels`
         for details. It is not supported for array and xarray.DataArray input.
 
     Returns
@@ -607,9 +633,9 @@ def pressure_on_hybrid_levels(
     :func:`pressure_on_hybrid_levels` calls one of the following implementations depending on
     the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.pressure_on_hybrid_levels` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.pressure_on_hybrid_levels` for FieldList/Field
+    - :py:func:`earthkit.meteo.vertical.array.pressure_on_hybrid_levels` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.pressure_on_hybrid_levels` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.pressure_on_hybrid_levels` for FieldList/Field
 
     The function returns an object of the same type as the ``sp`` argument, except when ``sp`` is
     a single Field: the result is then a FieldList with one field for each level.
@@ -709,7 +735,7 @@ def relative_geopotential_thickness_on_hybrid_levels(
     Returns
     -------
     array | xarray.DataArray | FieldList
-        Geopotential thickness (m2/s2) between the surface and hybrid full-levels. The vertical
+        Geopotential thickness (m^2/s^2) between the surface and hybrid full-levels. The vertical
         coordinate is at ``vertical_dim`` for array and xarray.DataArray input.
 
 
@@ -733,11 +759,11 @@ def relative_geopotential_thickness_on_hybrid_levels(
     :func:`relative_geopotential_thickness_on_hybrid_levels` calls one of the following
     implementations depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.relative_geopotential_thickness_on_hybrid_levels`
+    - :py:func:`earthkit.meteo.vertical.array.relative_geopotential_thickness_on_hybrid_levels`
       for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.relative_geopotential_thickness_on_hybrid_levels`
+    - :py:func:`earthkit.meteo.vertical.xarray.relative_geopotential_thickness_on_hybrid_levels`
       for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.relative_geopotential_thickness_on_hybrid_levels`
+    - :py:func:`earthkit.meteo.vertical.fieldlist.relative_geopotential_thickness_on_hybrid_levels`
       for FieldList
 
     The function returns an object of the same type as the ``t`` argument.
@@ -824,7 +850,7 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
     Returns
     -------
     array | xarray.DataArray | FieldList
-        Geopotential thickness (m2/s2) between the surface and hybrid full-levels.
+        Geopotential thickness (m^2/s^2) between the surface and hybrid full-levels.
         See the concrete implementations for details.
 
 
@@ -848,11 +874,11 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
     :func:`relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta` calls one of the
     following implementations depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta`
+    - :py:func:`earthkit.meteo.vertical.array.relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta`
       for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta`
+    - :py:func:`earthkit.meteo.vertical.xarray.relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta`
       for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta`
+    - :py:func:`earthkit.meteo.vertical.fieldlist.relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta`
       for FieldList
 
     The function returns an object of the same type as the ``t`` argument.
@@ -929,7 +955,7 @@ def geopotential_on_hybrid_levels(
         Specific humidity on hybrid full-levels (kg/kg). Must have the same shape, level
         range and order as ``t``. See the concrete implementations for details.
     zs : array | xarray.DataArray | FieldList | Field | float
-        Surface geopotential (m2/s2). See the concrete implementations for details.
+        Surface geopotential (m^2/s^2). See the concrete implementations for details.
     sp : array | xarray.DataArray | FieldList | Field | float
         Surface pressure (Pa). See the concrete implementations for details.
     A : array | xarray.DataArray | None, optional
@@ -965,7 +991,7 @@ def geopotential_on_hybrid_levels(
     Returns
     -------
     array | xarray.DataArray | FieldList
-        Geopotential (m2/s2) on hybrid full-levels. See the concrete implementations for details.
+        Geopotential (m^2/s^2) on hybrid full-levels. See the concrete implementations for details.
 
     See Also
     --------
@@ -987,9 +1013,9 @@ def geopotential_on_hybrid_levels(
     :func:`geopotential_on_hybrid_levels` calls one of the following implementations depending
     on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.geopotential_on_hybrid_levels` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.geopotential_on_hybrid_levels` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.geopotential_on_hybrid_levels` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.geopotential_on_hybrid_levels` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.geopotential_on_hybrid_levels` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.geopotential_on_hybrid_levels` for FieldList
 
     The function returns an object of the same type as the ``t`` argument.
     """
@@ -1068,7 +1094,7 @@ def height_on_hybrid_levels(
         Specific humidity on hybrid full-levels (kg/kg). Must have the same shape, level
         range and order as ``t``. See the concrete implementations for details.
     zs : array | xarray.DataArray | FieldList | Field | float | None
-        Surface geopotential (m2/s2). Not used, and can be None, when ``h_type`` is
+        Surface geopotential (m^2/s^2). Not used, and can be None, when ``h_type`` is
         ``"geopotential"`` and ``h_reference`` is ``"ground"``. Required, and therefore not None,
         for the other combinations. The accepted form depends on the type of ``t``:
 
@@ -1150,9 +1176,9 @@ def height_on_hybrid_levels(
     :func:`height_on_hybrid_levels` calls one of the following implementations depending on
     the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.height_on_hybrid_levels` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.height_on_hybrid_levels` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.height_on_hybrid_levels` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.height_on_hybrid_levels` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.height_on_hybrid_levels` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.height_on_hybrid_levels` for FieldList
 
     The function returns an object of the same type as the ``t`` argument.
     """
@@ -1314,9 +1340,9 @@ def interpolate_hybrid_to_pressure_levels(
     :func:`interpolate_hybrid_to_pressure_levels` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.interpolate_hybrid_to_pressure_levels` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_hybrid_to_pressure_levels` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_hybrid_to_pressure_levels` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.interpolate_hybrid_to_pressure_levels` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.interpolate_hybrid_to_pressure_levels` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.interpolate_hybrid_to_pressure_levels` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
     """
@@ -1525,7 +1551,7 @@ def interpolate_hybrid_to_height_levels(
         Specific humidity on hybrid full-levels (kg/kg). Must have the same shape, level range
         and order as ``t``.
     zs : array | xarray.DataArray | FieldList | Field | float | None
-        Surface geopotential (m2/s2). Not used, and can be None, when ``h_type`` is
+        Surface geopotential (m^2/s^2). Not used, and can be None, when ``h_type`` is
         ``"geopotential"`` and ``h_reference`` is ``"ground"``. Required, and therefore not None,
         for the other combinations. The accepted form depends on the type of ``data``:
 
@@ -1615,9 +1641,9 @@ def interpolate_hybrid_to_height_levels(
     :func:`interpolate_hybrid_to_height_levels` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.interpolate_hybrid_to_height_levels` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_hybrid_to_height_levels` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_hybrid_to_height_levels` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.interpolate_hybrid_to_height_levels` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.interpolate_hybrid_to_height_levels` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.interpolate_hybrid_to_height_levels` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
     """
@@ -1751,9 +1777,9 @@ def interpolate_pressure_to_height_levels(
         The type of the height and the reference level are defined by ``h_type`` and
         ``h_reference``.
     z : array | xarray.DataArray | FieldList
-        Geopotential (m2/s2) on the same pressure levels as ``data``.
+        Geopotential (m^2/s^2) on the same pressure levels as ``data``.
     zs : array | xarray.DataArray | FieldList | Field | float | None
-        Surface geopotential (m2/s2). Only used, and therefore required (cannot be None), when
+        Surface geopotential (m^2/s^2). Only used, and therefore required (cannot be None), when
         ``h_reference`` is ``"ground"``. The accepted form depends on the type of ``data``:
 
         - array: an array with the shape of ``data`` without its vertical axis, or a number.
@@ -1813,9 +1839,9 @@ def interpolate_pressure_to_height_levels(
     :func:`interpolate_pressure_to_height_levels` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.interpolate_pressure_to_height_levels` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_pressure_to_height_levels` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_pressure_to_height_levels` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.interpolate_pressure_to_height_levels` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.interpolate_pressure_to_height_levels` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.interpolate_pressure_to_height_levels` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
     """
@@ -1964,9 +1990,9 @@ def interpolate_monotonic(
     :func:`interpolate_monotonic` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.interpolate_monotonic` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_monotonic` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_monotonic` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.interpolate_monotonic` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.interpolate_monotonic` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.interpolate_monotonic` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
 
@@ -2126,9 +2152,9 @@ def interpolate_to_pressure_levels(
     :func:`interpolate_to_pressure_levels` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.interpolate_to_pressure_levels` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_to_pressure_levels` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_to_pressure_levels` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.interpolate_to_pressure_levels` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.interpolate_to_pressure_levels` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.interpolate_to_pressure_levels` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
 
@@ -2241,9 +2267,9 @@ def interpolate_sleve_to_coord_levels(
     :func:`interpolate_sleve_to_coord_levels` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.interpolate_sleve_to_coord_levels` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_sleve_to_coord_levels` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_sleve_to_coord_levels` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.interpolate_sleve_to_coord_levels` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.interpolate_sleve_to_coord_levels` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.interpolate_sleve_to_coord_levels` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
 
@@ -2346,9 +2372,9 @@ def interpolate_sleve_to_theta_levels(
     :func:`interpolate_sleve_to_theta_levels` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.interpolate_sleve_to_theta_levels` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.interpolate_sleve_to_theta_levels` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.interpolate_sleve_to_theta_levels` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.interpolate_sleve_to_theta_levels` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.interpolate_sleve_to_theta_levels` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.interpolate_sleve_to_theta_levels` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
 
@@ -2488,10 +2514,10 @@ def extrapolate_temperature_to_pressure_levels_below_surface(
     :func:`extrapolate_temperature_to_pressure_levels_below_surface` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.extrapolate_temperature_to_pressure_levels_below_surface` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.extrapolate_temperature_to_pressure_levels_below_surface`
+    - :py:func:`earthkit.meteo.vertical.array.extrapolate_temperature_to_pressure_levels_below_surface` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.extrapolate_temperature_to_pressure_levels_below_surface`
       for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.extrapolate_temperature_to_pressure_levels_below_surface`
+    - :py:func:`earthkit.meteo.vertical.fieldlist.extrapolate_temperature_to_pressure_levels_below_surface`
       for FieldList and Field
 
     The function returns an object of the same type as the ``t_sfc`` argument, except for a Field
@@ -2592,7 +2618,7 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     Returns
     -------
     array | xarray.DataArray | FieldList | Field
-        Geopotential (m2/s2) on the target pressure(s). For array and xarray.DataArray
+        Geopotential (m^2/s^2) on the target pressure(s). For array and xarray.DataArray
         input the result has the same type as ``t_sfc``. For FieldList and Field input the result
         has the level type pressure and the level in hPa. It is a Field when ``t_sfc`` is a single
         Field and ``target_p`` a single number, otherwise a FieldList.
@@ -2624,10 +2650,10 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     :func:`extrapolate_geopotential_to_pressure_levels_below_surface` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.extrapolate_geopotential_to_pressure_levels_below_surface` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.extrapolate_geopotential_to_pressure_levels_below_surface`
+    - :py:func:`earthkit.meteo.vertical.array.extrapolate_geopotential_to_pressure_levels_below_surface` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.extrapolate_geopotential_to_pressure_levels_below_surface`
       for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.extrapolate_geopotential_to_pressure_levels_below_surface`
+    - :py:func:`earthkit.meteo.vertical.fieldlist.extrapolate_geopotential_to_pressure_levels_below_surface`
       for FieldList and Field
 
     The function returns an object of the same type as the ``t_sfc`` argument, except for a Field
@@ -2693,7 +2719,7 @@ def vertical_integral_pressure(
         ``data``:
 
         - array: 1D or in the shape of ``data``. It is mandatory. See
-          :py:meth:`earthkit.meteo.vertical.array.vertical_integral_pressure` for details.
+          :py:func:`earthkit.meteo.vertical.array.vertical_integral_pressure` for details.
         - xarray.DataArray: defined either on the ``vertical_dim`` dimension, holding the
           :math:`N` values of the data levels, or on its own dimension of :math:`N + 1`
           values that is not in ``data``, holding the layer interfaces. Its other dimensions
@@ -2751,7 +2777,7 @@ def vertical_integral_pressure(
 
     Notes
     -----
-    See :py:meth:`earthkit.meteo.vertical.array.vertical_integral_pressure` for the
+    See :py:func:`earthkit.meteo.vertical.array.vertical_integral_pressure` for the
     details of the integration schemes and for the hydrostatic assumption the
     :math:`1/g` form relies on.
 
@@ -2761,9 +2787,9 @@ def vertical_integral_pressure(
     :func:`vertical_integral_pressure` calls one of the following implementations
     depending on the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.vertical_integral_pressure` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.vertical_integral_pressure` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.vertical_integral_pressure` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.vertical_integral_pressure` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.vertical_integral_pressure` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.vertical_integral_pressure` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
     """
@@ -2840,7 +2866,7 @@ def vertical_integral_height(
         ``data``:
 
         - array: 1D or in the shape of ``data``. It is mandatory. See
-          :py:meth:`earthkit.meteo.vertical.array.vertical_integral_height` for details.
+          :py:func:`earthkit.meteo.vertical.array.vertical_integral_height` for details.
         - xarray.DataArray: defined either on the ``vertical_dim`` dimension, holding the
           :math:`N` values of the data levels, or on its own dimension of :math:`N + 1`
           values that is not in ``data``, holding the layer interfaces. Its other dimensions
@@ -2903,7 +2929,7 @@ def vertical_integral_height(
 
     Notes
     -----
-    See :py:meth:`earthkit.meteo.vertical.array.vertical_integral_height` for the details
+    See :py:func:`earthkit.meteo.vertical.array.vertical_integral_height` for the details
     of the integration schemes. No hydrostatic assumption is made.
 
 
@@ -2912,9 +2938,9 @@ def vertical_integral_height(
     :func:`vertical_integral_height` calls one of the following implementations depending on
     the type of the input arguments:
 
-    - :py:meth:`earthkit.meteo.vertical.array.vertical_integral_height` for an array
-    - :py:meth:`earthkit.meteo.vertical.xarray.vertical_integral_height` for xarray.DataArray
-    - :py:meth:`earthkit.meteo.vertical.fieldlist.vertical_integral_height` for FieldList
+    - :py:func:`earthkit.meteo.vertical.array.vertical_integral_height` for an array
+    - :py:func:`earthkit.meteo.vertical.xarray.vertical_integral_height` for xarray.DataArray
+    - :py:func:`earthkit.meteo.vertical.fieldlist.vertical_integral_height` for FieldList
 
     The function returns an object of the same type as the ``data`` argument.
     """

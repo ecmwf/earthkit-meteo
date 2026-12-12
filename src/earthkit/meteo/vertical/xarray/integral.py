@@ -16,6 +16,8 @@ from earthkit.meteo.utils.decorators import xarray_ufunc
 
 from .. import array
 
+__all__ = ["vertical_integral_pressure", "vertical_integral_height"]
+
 _PRESSURE_UNITS = {"Pa": 1.0, "hPa": 100.0}
 _HEIGHT_UNITS = {"m": 1.0, "km": 1000.0}
 

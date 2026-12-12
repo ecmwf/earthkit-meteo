@@ -20,6 +20,17 @@ from earthkit.meteo.utils.decorators import xarray_ufunc
 from .. import array
 from ..array.vertical import _geopotential_below_surface, _temperature_below_surface
 
+__all__ = [
+    "geopotential_height_from_geopotential",
+    "geopotential_from_geopotential_height",
+    "geopotential_height_from_geometric_height",
+    "geopotential_from_geometric_height",
+    "geometric_height_from_geopotential_height",
+    "geometric_height_from_geopotential",
+    "extrapolate_temperature_to_pressure_levels_below_surface",
+    "extrapolate_geopotential_to_pressure_levels_below_surface",
+]
+
 
 def geopotential_height_from_geopotential(z: xr.DataArray) -> xr.DataArray:
     r"""Compute geopotential height from geopotential.
@@ -27,7 +38,7 @@ def geopotential_height_from_geopotential(z: xr.DataArray) -> xr.DataArray:
     Parameters
     ----------
     z : xr.DataArray
-        Geopotential (m2/s2)
+        Geopotential (m^2/s^2)
 
     Returns
     -------
@@ -52,7 +63,7 @@ def geopotential_height_from_geopotential(z: xr.DataArray) -> xr.DataArray:
 
 
 def geopotential_from_geopotential_height(gh: xr.DataArray) -> xr.DataArray:
-    r"""Compute geopotential height from geopotential.
+    r"""Compute geopotential from geopotential height.
 
     Parameters
     ----------
@@ -62,14 +73,14 @@ def geopotential_from_geopotential_height(gh: xr.DataArray) -> xr.DataArray:
     Returns
     -------
     xr.DataArray
-        Geopotential height (m)
+        Geopotential (m^2/s^2)
 
 
     The computation is based on the following definition:
 
     .. math::
 
-        z = gh  g
+        z = gh \cdot g
 
     where :math:`g` is the gravitational acceleration on the surface of
     the Earth (see :py:attr:`earthkit.meteo.constants.g`)
@@ -101,7 +112,7 @@ def geopotential_height_from_geometric_height(h: xr.DataArray, R_earth: float = 
 
     .. math::
 
-        gh = \frac{h  R_{earth}}{R_{earth} + h}
+        gh = \frac{h \cdot R_{earth}}{R_{earth} + h}
 
     where :math:`R_{earth}` is the average radius of the Earth (see :py:attr:`earthkit.meteo.constants.R_earth`)
     """
@@ -126,14 +137,14 @@ def geopotential_from_geometric_height(h: xr.DataArray, R_earth: float = constan
     Returns
     -------
     xr.DataArray
-        Geopotential (m2/s2)
+        Geopotential (m^2/s^2)
 
 
     The computation is based on the following formula:
 
     .. math::
 
-        z = \frac{h  g  R_{earth}}{R_{earth} + h}
+        z = \frac{h \cdot g \cdot R_{earth}}{R_{earth} + h}
 
     where
 
@@ -169,7 +180,7 @@ def geometric_height_from_geopotential_height(gh: xr.DataArray, R_earth: float =
 
     .. math::
 
-        h = \frac{R_{earth}  gh}{R_{earth} - gh}
+        h = \frac{R_{earth} \cdot gh}{R_{earth} - gh}
 
     where :math:`R_{earth}` is the average radius of the Earth (see :py:attr:`earthkit.meteo.constants.R_earth`)
     """
@@ -187,7 +198,7 @@ def geometric_height_from_geopotential(z: xr.DataArray, R_earth: float = constan
     Parameters
     ----------
     z : xr.DataArray
-        Geopotential (m2/s2)
+        Geopotential (m^2/s^2)
     R_earth : float
         Average radius of the Earth (m)
 
@@ -201,7 +212,7 @@ def geometric_height_from_geopotential(z: xr.DataArray, R_earth: float = constan
 
     .. math::
 
-        h = \frac{R_{earth} \frac{z}{g}}{R_{earth} - \frac{z}{g}}
+        h = \frac{R_{earth} \cdot \frac{z}{g}}{R_{earth} - \frac{z}{g}}
 
     where
 
@@ -335,7 +346,7 @@ def extrapolate_geopotential_to_pressure_levels_below_surface(
     Returns
     -------
     xr.DataArray
-        Geopotential (m2/s2)
+        Geopotential (m^2/s^2)
 
     See :func:`earthkit.meteo.vertical.array.extrapolate_geopotential_to_pressure_levels_below_surface`
     for the algorithm.
