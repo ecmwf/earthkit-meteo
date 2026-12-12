@@ -17,10 +17,11 @@ from numpy.typing import ArrayLike
 
 from earthkit.meteo import constants
 from earthkit.meteo.utils.decorators import fieldlist_ufunc
-from earthkit.meteo.utils.fieldlist import get_hybrid_level_parameters
+from earthkit.meteo.utils.fieldlist import get_hybrid_level_parameters, hybrid_level_parameters_from_fieldlist
 
 from .. import array
 from ..array.vertical import _check_zs
+from .columns import match_fields, split_columns
 from .multicolumn import collect, column_fieldlist, iter_columns
 
 __all__ = [
@@ -63,9 +64,85 @@ def _hybrid_levels(column) -> list:
     return list(column.fields.get("vertical.level"))
 
 
-def _hybrid_AB(column, A, B):
-    """Return A and B, from the arguments or the metadata of the surface pressure of the column."""
-    return get_hybrid_level_parameters(column.single_fields["sp"], column.fields, A=A, B=B)
+class _HybridABs:
+    """The A and B coefficients of each column of a hybrid FieldList function (private API).
+
+    The coefficients are inferred from the metadata of the inputs, for every column, before
+    the computation loop: the errors of the inference (e.g. "A and B parameters could not be
+    inferred") are then raised before any column is computed, as the other errors of
+    :func:`~earthkit.meteo.vertical.fieldlist.multicolumn.iter_columns`. Inferring them does not
+    read any field value.
+
+    Parameters
+    ----------
+    sp_fields: list
+        One item per column, in the order of the columns: the surface pressure Field of the
+        column, the same Field for every column using it. Ignored when ``A`` or ``B`` is given.
+    A, B:
+        The ``A`` and ``B`` arguments of the function. When at least one is given, no inference
+        is made: they are checked (by the same call as before, raising when only one of them is
+        given) and used for every column.
+    col_fields: list of FieldList | None
+        One item per column: the fields of the column, used as a fallback when the metadata of
+        the surface pressure field does not hold the coefficients. None to use no fallback.
+    """
+
+    def __init__(self, sp_fields, A, B, col_fields=None) -> None:
+        self._shared: tuple | None = None
+        self._per_column: list | None = None
+
+        if A is not None or B is not None:
+            # no inference: check the arguments and use them for every column
+            self._shared = get_hybrid_level_parameters(A=A, B=B)
+            return
+
+        self._per_column = []
+        by_sp: dict[int, tuple] = {}
+        by_pair: dict[tuple, tuple] = {}
+        for i, sp_field in enumerate(sp_fields):
+            AB = by_sp.get(id(sp_field))
+            if AB is not None:
+                # the coefficients of a shared surface pressure field are parsed once
+                self._per_column.append(AB)
+                continue
+            fields = None if col_fields is None else col_fields[i]
+            A_, B_ = hybrid_level_parameters_from_fieldlist(sp_field)
+            if A_ is not None:
+                # the coefficients come from the metadata of the surface pressure field alone:
+                # they are the same for every column using that field
+                AB = (A_, B_)
+                by_sp[id(sp_field)] = AB
+            else:
+                # they are inferred from the metadata of the surface pressure field and, in
+                # fallback, of the fields of the column, exactly as in the computation loop
+                key = (id(sp_field), id(fields))
+                AB = by_pair.get(key)
+                if AB is None:
+                    args = (sp_field,) if fields is None else (sp_field, fields)
+                    AB = get_hybrid_level_parameters(*args)
+                    by_pair[key] = AB
+            self._per_column.append(AB)
+
+    def __getitem__(self, index: int) -> tuple:
+        """The (A, B) coefficients of the column at ``index``."""
+        if self._per_column is None:
+            return self._shared
+        return self._per_column[index]
+
+
+def _hybrid_ABs_columns(primary, name: str, column_keys, sp, A, B) -> _HybridABs:
+    """The A and B of every column of the profile ``primary``, before the computation loop.
+
+    The inference needs the surface pressure field matched to each column: ``primary`` is split
+    into columns and paired with ``sp``, with metadata only (:func:`iter_columns` has already
+    checked them when it was called, before this function). Nothing is split when ``A`` and
+    ``B`` are given: the coefficients are then the same for every column.
+    """
+    if A is not None or B is not None:
+        return _HybridABs([], A, B)
+    columns = split_columns(primary, name, column_keys)
+    sp_fields = match_fields(columns, sp, "sp", column_keys)
+    return _HybridABs(sp_fields, A, B, [c.fields for c in columns])
 
 
 def _check_aux_pair(first_name: str, first, second_name: str, second) -> None:
@@ -501,9 +578,13 @@ def pressure_on_hybrid_levels(
     res_keys = output[:-1]  # all output types except "level"
     results: list[list[FieldList]] = [[] for _ in res_keys]
 
-    # each sp field is a column on its own
-    for col in iter_columns(sp, "sp", column_keys, single_level=True):
-        col_A, col_B = get_hybrid_level_parameters(col.template, A=A, B=B)
+    # each sp field is a column on its own: A and B are inferred for all of them, from their
+    # metadata only, before any column is computed
+    sp_fields = [sp] if isinstance(sp, Field) else list(sp)
+    it = iter_columns(sp, "sp", column_keys, single_level=True)
+    ABs = _HybridABs(sp_fields, A, B)
+    for col in it:
+        col_A, col_B = ABs[col.index]
         res_values = array.pressure_on_hybrid_levels(
             col.data,
             col_A,
@@ -724,9 +805,12 @@ def relative_geopotential_thickness_on_hybrid_levels(
     """
     _check_fields(q=q, sp=sp)
 
+    it = iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"sp": sp})
+    # A and B are inferred for every column, from their metadata only, before any is computed
+    ABs = _hybrid_ABs_columns(t, "t", column_keys, sp, A, B)
     results = []
-    for col in iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"sp": sp}):
-        col_A, col_B = _hybrid_AB(col, A, B)
+    for col in it:
+        col_A, col_B = ABs[col.index]
         res = array.relative_geopotential_thickness_on_hybrid_levels(
             t=col.data,
             q=col.profiles["q"],
@@ -845,9 +929,12 @@ def geopotential_on_hybrid_levels(
     """
     _check_fields(q=q, zs=zs, sp=sp)
 
+    it = iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"zs": zs, "sp": sp})
+    # A and B are inferred for every column, from their metadata only, before any is computed
+    ABs = _hybrid_ABs_columns(t, "t", column_keys, sp, A, B)
     results = []
-    for col in iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"zs": zs, "sp": sp}):
-        col_A, col_B = _hybrid_AB(col, A, B)
+    for col in it:
+        col_A, col_B = ABs[col.index]
         res = array.geopotential_on_hybrid_levels(
             col.data,
             col.profiles["q"],
@@ -1003,9 +1090,12 @@ def height_on_hybrid_levels(
     _check_fields(optional=("zs",), q=q, zs=zs, sp=sp)
     _check_zs(zs, h_type, h_reference, hybrid=True)
 
+    it = iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"zs": zs, "sp": sp})
+    # A and B are inferred for every column, from their metadata only, before any is computed
+    ABs = _hybrid_ABs_columns(t, "t", column_keys, sp, A, B)
     results = []
-    for col in iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"zs": zs, "sp": sp}):
-        col_A, col_B = _hybrid_AB(col, A, B)
+    for col in it:
+        col_A, col_B = ABs[col.index]
         res = array.height_on_hybrid_levels(
             col.data,
             col.profiles["q"],
@@ -1164,9 +1254,12 @@ def interpolate_hybrid_to_pressure_levels(
     }
 
     targets = _TargetValues()
+    it = iter_columns(data, "data", column_keys, singles={"sp": sp, **aux}, targets={"target_p": target_p})
+    # A and B are inferred for every column, from their metadata only, before any is computed
+    ABs = _hybrid_ABs_columns(data, "data", column_keys, sp, A, B)
     results = []
-    for col in iter_columns(data, "data", column_keys, singles={"sp": sp, **aux}, targets={"target_p": target_p}):
-        col_A, col_B = _hybrid_AB(col, A, B)
+    for col in it:
+        col_A, col_B = ABs[col.index]
         target_values, target_levels = targets.get(col.targets["target_p"])
         res = array.interpolate_hybrid_to_pressure_levels(
             col.data,
@@ -1358,16 +1451,19 @@ def interpolate_hybrid_to_height_levels(
     }
 
     targets = _TargetValues()
-    results = []
-    for col in iter_columns(
+    it = iter_columns(
         data,
         "data",
         column_keys,
         profiles={"t": t, "q": q},
         singles={"zs": zs, "sp": sp, **aux},
         targets={"target_h": target_h},
-    ):
-        col_A, col_B = _hybrid_AB(col, A, B)
+    )
+    # A and B are inferred for every column, from their metadata only, before any is computed
+    ABs = _hybrid_ABs_columns(data, "data", column_keys, sp, A, B)
+    results = []
+    for col in it:
+        col_A, col_B = ABs[col.index]
         target_values, target_levels = targets.get(col.targets["target_h"])
         res = array.interpolate_hybrid_to_height_levels(
             col.data,
