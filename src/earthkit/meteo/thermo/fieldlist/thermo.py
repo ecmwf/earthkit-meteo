@@ -932,6 +932,8 @@ def dewpoint_from_mixing_ratio(
 ) -> FieldList | Field:
     r"""Compute the dewpoint temperature from mixing ratio.
 
+    .. versionadded:: 1.4.0
+
     Parameters
     ----------
     w : FieldList|Field

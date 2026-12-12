@@ -20,6 +20,8 @@ from earthkit.meteo.constants import constants
 class ParcelLevel:
     """Pressure, temperature and height at a single key level.
 
+    .. versionadded:: 1.4.0
+
     All arrays have the shape of the horizontal dimensions of the input
     (i.e. the vertical axis is absent).  Values are NaN where the level does
     not exist (e.g. no LFC in a stable profile).
@@ -37,6 +39,8 @@ class ParcelLevel:
 class ParcelOrigin:
     """Properties of the lifted parcel at its launch level.
 
+    .. versionadded:: 1.4.0
+
     All arrays have the shape of the horizontal dimensions of the input.
     """
 
@@ -53,6 +57,8 @@ class ParcelOrigin:
 @dc.dataclass(frozen=True)
 class ParcelPath:
     """Parcel ascent profile and diagnostic levels.
+
+    .. versionadded:: 1.4.0
 
     Profile arrays (``zh_agl``, ``t``, ``p``, ``q``, ``tv``, ``tv_env``) have
     shape ``(n_levels, ...)`` where the levels are the input levels plus the
@@ -826,6 +832,8 @@ def surface_cape_cin(
 ):
     r"""Compute CAPE and CIN for a parcel lifted from the surface.
 
+    .. versionadded:: 1.4.0
+
     The parcel properties are taken directly from ``p_sfc``/``t_sfc``/``q_sfc``.
 
     Parameters
@@ -880,6 +888,10 @@ def surface_cape_cin(
         CIN (J/kg), shape equal to the horizontal dimensions of the input arrays.
     extras : dict, optional
         Only present when ``extra_outputs`` is non-empty.
+
+    Examples
+    --------
+    :ref:`/tutorials/thermo/cape_cin_fields_array.ipynb`
     """
     comp = _CapeCinSurface(lcl_method=lcl_method, ept_method=ept_method)
     return _run_cape_cin(
@@ -916,6 +928,8 @@ def mixed_layer_cape_cin(
     allow_nans=True,
 ):
     r"""Compute CAPE and CIN for a parcel averaged over a mixed surface layer.
+
+    .. versionadded:: 1.4.0
 
     The parcel temperature and specific humidity are pressure-weighted averages over
     the bottom ``layer_depth`` (Pa) of the column. The parcel is launched from
@@ -976,6 +990,10 @@ def mixed_layer_cape_cin(
         CIN (J/kg), shape equal to the horizontal dimensions of the input arrays.
     extras : dict, optional
         Only present when ``extra_outputs`` is non-empty.
+
+    Examples
+    --------
+    :ref:`/tutorials/thermo/cape_cin_fields_array.ipynb`
     """
     comp = _CapeCinMixed(layer_depth=layer_depth, lcl_method=lcl_method, ept_method=ept_method)
     return _run_cape_cin(
@@ -1013,6 +1031,8 @@ def most_unstable_cape_cin(
     allow_nans=True,
 ):
     r"""Compute CAPE and CIN for the most-unstable parcel.
+
+    .. versionadded:: 1.4.0
 
     The parcel is selected as the level (within ``[0, max_search_height]`` m
     above the surface) that maximises equivalent potential temperature.
@@ -1076,6 +1096,10 @@ def most_unstable_cape_cin(
         CIN (J/kg), shape equal to the horizontal dimensions of the input arrays.
     extras : dict, optional
         Only present when ``extra_outputs`` is non-empty.
+
+    Examples
+    --------
+    :ref:`/tutorials/thermo/cape_cin_fields_array.ipynb`
     """
     comp = _CapeCinMostUnstable(
         exclude_surface_layer=exclude_surface_layer,

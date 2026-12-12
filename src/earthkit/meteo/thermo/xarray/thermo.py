@@ -834,6 +834,8 @@ def dewpoint_from_specific_humidity(q: xr.DataArray, p: xr.DataArray) -> xr.Data
 def dewpoint_from_mixing_ratio(w: xr.DataArray, p: xr.DataArray) -> xr.DataArray:
     r"""Compute the dewpoint temperature from mixing ratio.
 
+    .. versionadded:: 1.4.0
+
     Parameters
     ----------
     w: xarray.DataArray
