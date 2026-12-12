@@ -232,6 +232,30 @@ def test_xr_interpolate_monotonic_float32():
     assert interpolate_monotonic(data, pressure, [500.0]).dtype == np.float32
 
 
+@pytest.mark.skipif(NO_XARRAY, reason="Xarray tests disabled")
+@pytest.mark.parametrize("chunked", [False, True], ids=["eager", "dask"])
+@pytest.mark.parametrize("function", ["interpolate_monotonic", "interpolate_to_pressure_levels"])
+def test_xr_interpolate_complex_input(function, chunked):
+    """Complex data keep their data type, also when the dask result is not computed yet."""
+    import xarray as xr
+
+    import earthkit.meteo.vertical as vertical
+
+    data = xr.DataArray(np.array([[1 + 2j, 3 + 4j]]), dims=["x", "z"])
+    pressure = xr.DataArray(np.array([[10000.0, 20000.0]]), dims=["x", "z"])
+    if chunked:
+        data, pressure = data.chunk({"x": 1}), pressure.chunk({"x": 1})
+
+    result = getattr(vertical, function)(data, pressure, [15000.0])
+
+    assert result.dtype == np.complex128
+    computed = result.compute()
+    assert computed.dtype == np.complex128
+    np.testing.assert_allclose(computed.values, [[2 + 3j]])
+    # a later reduction must keep the imaginary part
+    np.testing.assert_allclose(result.sum().compute().values, 2 + 3j)
+
+
 def _integer_columns(dtype):
     """Integer data and pressure with the matching float64 DataArrays, on the dims ("y", "z", "x").
 

@@ -1918,7 +1918,9 @@ def interpolate_monotonic(
         The axis corresponding to the vertical coordinate is defined by
         the ``vertical_dim`` parameter. When interpolation is not possible for a given target
         level (e.g., when the target level is outside the available level range),
-        the corresponding output values are set to nan.
+        the corresponding output values are set to nan. Integer and bool input (data, coordinates
+        and targets) is computed in float64, so the result is float64 then; other data types
+        (float, complex) are kept.
 
     Raises
     ------
