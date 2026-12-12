@@ -20,6 +20,7 @@ from earthkit.data import (
 from .. import array
 from .._units import _PRESSURE_UNITS, _THETA_UNITS
 from .multicolumn import collect, column_fieldlist, iter_columns
+from .utils import pressure_levels_from_metadata
 
 __all__ = [
     "interpolate_sleve_to_coord_levels",
@@ -93,7 +94,7 @@ def interpolate_to_pressure_levels(
         metadata. The pressure must be monotonic along the vertical axis when
         sorted by the level.
         When None (default) the pressure is taken from the levels of the fields of ``data``,
-        which must be pressure levels (in hPa in the metadata, converted to Pa).
+        which must be pressure levels, converted to Pa with their own vertical units.
     target_p: float | list of float | ndarray
         Target pressure values: a number or a 1D array-like. The values must be in the range
         [1, 120000] Pa (after the conversion from ``target_p_units``). The values are sorted in
@@ -174,8 +175,8 @@ def interpolate_to_pressure_levels(
         else:
             if col.template.get("vertical.level_type") != "pressure" or np.any(np.isnan(col.levels)):
                 raise ValueError("The levels of the data must be pressure levels when p is not given.")
-            # hPa in the metadata
-            p_values = col.levels * 100.0
+            # the levels of the metadata, converted to Pa with the units of every field
+            p_values = pressure_levels_from_metadata(col.fields)
 
         res = array.interpolate_to_pressure_levels(
             col.data,

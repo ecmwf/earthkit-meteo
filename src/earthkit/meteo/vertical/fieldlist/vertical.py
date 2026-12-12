@@ -23,6 +23,7 @@ from .. import array
 from ..array.vertical import _check_zs
 from .columns import match_fields, split_columns
 from .multicolumn import collect, column_fieldlist, iter_columns
+from .utils import pressure_levels_from_metadata
 
 __all__ = [
     "geopotential_height_from_geopotential",
@@ -1822,12 +1823,13 @@ def interpolate_monotonic(
             coord_values = coords_array
         else:
             # the levels of the fields
-            coord_values = col.levels[::-1]
+            coord_values = col.levels
             if np.any(np.isnan(coord_values)):
                 raise ValueError("The vertical levels of the data must be numbers when coords is not given.")
             if col.template.get("vertical.level_type") == "pressure":
-                # hPa in the metadata
-                coord_values = coord_values * 100.0
+                # the levels of the metadata, converted to Pa with the units of every field
+                coord_values = pressure_levels_from_metadata(col.fields)
+            coord_values = coord_values[::-1]
 
         target_values, target_levels = targets.get(col.targets["target_coords"])
         res = array.interpolate_monotonic(
