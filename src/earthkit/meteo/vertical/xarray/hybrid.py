@@ -358,7 +358,7 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
     Returns
     -------
     xarray.DataArray
-        Geopotential thickness (m2/s2) between the surface and the hybrid full-levels, with the
+        Geopotential thickness (m^2/s^2) between the surface and the hybrid full-levels, with the
         layout of ``t``: the dimension order and the non-vertical coordinates are kept, the
         vertical coordinate is the one of ``t``. It is named "rel_geopot_thick", with the
         "long_name" and "units" attributes of that parameter.
@@ -426,7 +426,7 @@ def relative_geopotential_thickness_on_hybrid_levels(
     Returns
     -------
     xarray.DataArray
-        Geopotential thickness (m2/s2) between the surface and the hybrid full-levels, with the
+        Geopotential thickness (m^2/s^2) between the surface and the hybrid full-levels, with the
         layout of ``t``: the dimension order and the non-vertical coordinates are kept, the
         vertical coordinate is the one of ``t``. It is named "rel_geopot_thick", with the
         "long_name" and "units" attributes of that parameter.
@@ -481,7 +481,7 @@ def geopotential_on_hybrid_levels(
         missing ones are broadcast). Its ``vertical_dim`` coordinate is ignored: the levels are
         matched with the ones of ``t`` by position.
     zs : xarray.DataArray or float
-        Surface geopotential (m2/s2). A number or a DataArray without ``vertical_dim`` whose
+        Surface geopotential (m^2/s^2). A number or a DataArray without ``vertical_dim`` whose
         dimensions are dimensions of ``t``, which is broadcast over the data.
     sp : xarray.DataArray or float
         Surface pressure (Pa). Same requirements as ``zs``.
@@ -499,7 +499,7 @@ def geopotential_on_hybrid_levels(
     Returns
     -------
     xarray.DataArray
-        Geopotential (m2/s2) on the hybrid full-levels, with the layout of ``t``: the dimension
+        Geopotential (m^2/s^2) on the hybrid full-levels, with the layout of ``t``: the dimension
         order and the non-vertical coordinates are kept, the vertical coordinate is the one of
         ``t``. It is named "z", with the "long_name", "standard_name" and "units" attributes
         of the geopotential parameter.
@@ -556,7 +556,7 @@ def height_on_hybrid_levels(
         missing ones are broadcast). Its ``vertical_dim`` coordinate is ignored: the levels are
         matched with the ones of ``t`` by position.
     zs : xarray.DataArray or float or None
-        Surface geopotential (m2/s2). A number or a DataArray without ``vertical_dim`` whose
+        Surface geopotential (m^2/s^2). A number or a DataArray without ``vertical_dim`` whose
         dimensions are dimensions of ``t``, which is broadcast over the data. It is not used,
         and can be None, when ``h_type`` is "geopotential" and ``h_reference`` is "ground".
     sp : xarray.DataArray or float

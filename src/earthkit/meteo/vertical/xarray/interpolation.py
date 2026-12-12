@@ -11,7 +11,7 @@ except ImportError as e:
     raise RuntimeError("vertical.xarray.interpolation requires xarray") from e
 
 from .. import array
-from ..array.interpolation import _PRESSURE_UNITS, _THETA_UNITS
+from .._units import _HEIGHT_UNITS, _PRESSURE_UNITS, _THETA_UNITS, _to_si
 from ._wrap import Arg, apply_vertical, check_vertical_dim, levels_arg, profile_arg, single_level_args, temporary_dim
 
 _NOT_MONOTONIC = "target data is not monotonic in the vertical dimension"
@@ -34,6 +34,17 @@ def _float_dtype(data: xr.DataArray) -> np.dtype:
     declare that data type, not the integer one of the data.
     """
     return data.dtype if np.issubdtype(data.dtype, np.floating) else np.dtype("float64")
+
+
+def _convert(coord, name: str, units: dict) -> xr.DataArray:
+    """Convert the pressure/height input ``coord`` to SI units with its ``units`` attribute.
+
+    ``units`` is the mapping of the supported units to their conversion factors (see
+    :mod:`earthkit.meteo.vertical._units`). A missing attribute means the SI unit. An
+    unsupported unit raises a ValueError, as for the vertical integrals. Non-DataArray
+    inputs (None, a number, an array) have no attribute and are returned unchanged.
+    """
+    return _to_si(coord, name, units) if isinstance(coord, xr.DataArray) else coord
 
 
 def _monotonic_dtype(data: xr.DataArray) -> np.dtype:
@@ -383,7 +394,8 @@ def interpolate_monotonic(
     data : xarray.DataArray
         field to interpolate
     coords : xarray.DataArray
-        target coordinate field data on the same levels as data. Must have the dimension
+        target coordinate field data on the same levels as data. It is an arbitrary field: its
+        "units" attribute is not used. Must have the dimension
         ``vertical_dim`` and be monotonic along it. Its other dimensions must be dimensions of
         ``data``, the missing ones are broadcast. Its ``vertical_dim`` coordinate is ignored:
         the levels are matched with the ones of ``data`` by position.
@@ -505,7 +517,8 @@ def interpolate_to_pressure_levels(
     data : xarray.DataArray
         field to interpolate
     p : xarray.DataArray
-        pressure field in Pa. See ``coords`` of :func:`interpolate_monotonic`.
+        pressure field in Pa. Its ``units`` attribute may be "Pa" (default) or "hPa"; any
+        other unit raises a ValueError. See ``coords`` of :func:`interpolate_monotonic`.
     target_p : list of float
         pressure target coordinate values in the range [1, 120000] Pa. They are sorted in
         ascending order.
@@ -518,11 +531,13 @@ def interpolate_to_pressure_levels(
     aux_min_level_data : xarray.DataArray or float, optional
         see :func:`interpolate_monotonic`
     aux_min_level_coord : xarray.DataArray or float, optional
-        pressure (Pa) of ``aux_min_level_data``
+        pressure (Pa) of ``aux_min_level_data``. A DataArray may have a "units" attribute
+        ("Pa" or "hPa", any other unit raises a ValueError).
     aux_max_level_data : xarray.DataArray or float, optional
         see :func:`interpolate_monotonic`
     aux_max_level_coord : xarray.DataArray or float, optional
-        pressure (Pa) of ``aux_max_level_data``
+        pressure (Pa) of ``aux_max_level_data``. A DataArray may have a "units" attribute
+        ("Pa" or "hPa", any other unit raises a ValueError).
     check_monotonic : bool
         whether to check that ``p`` is strictly monotonic along ``vertical_dim`` before
         interpolating each block. See :func:`interpolate_monotonic`.
@@ -541,6 +556,8 @@ def interpolate_to_pressure_levels(
         columns of a block must go the same way, so individually monotonic columns going in
         opposite directions raise; with numpy the whole call is one block, so this is the whole
         array. See :func:`interpolate_monotonic`.
+    ValueError
+        If the "units" attribute of ``p`` or of an auxiliary pressure coordinate is unsupported.
 
     """
     check_vertical_dim(data, vertical_dim)
@@ -555,6 +572,9 @@ def interpolate_to_pressure_levels(
         aux_max_level_data=aux_max_level_data,
         aux_max_level_coord=aux_max_level_coord,
     )
+    p = _convert(p, "p", _PRESSURE_UNITS)
+    aux_min_level_coord = _convert(aux_min_level_coord, "aux_min_level_coord", _PRESSURE_UNITS)
+    aux_max_level_coord = _convert(aux_max_level_coord, "aux_max_level_coord", _PRESSURE_UNITS)
 
     values = np.sort(values)
     labels = values * _PRESSURE_UNITS[target_p_units]
@@ -609,14 +629,17 @@ def interpolate_sleve_to_coord_levels(
     data : xarray.DataArray
         field to interpolate (e.g. on model levels)
     h : xarray.DataArray
-        height on same levels as data field. Its dimensions must be dimensions of ``data``, the
-        missing ones are broadcast. The ``vertical_dim`` coordinate is ignored: the levels
-        are matched with the ones of ``data`` by position.
+        geometric height (m) on same levels as data field. Its ``units`` attribute may be "m"
+        (default) or "km"; any other unit raises a ValueError. Its dimensions must be dimensions
+        of ``data``, the missing ones are broadcast. The ``vertical_dim`` coordinate is ignored:
+        the levels are matched with the ones of ``data`` by position.
     coord : xarray.DataArray
-        target field on same levels as data field. See ``h``.
+        target field on same levels as data field. See ``h``. It is an arbitrary field: its
+        "units" attribute is not used.
     target_coords : sequence of float
         target coordinate values: a number, a list or a 1D array (or a 1D DataArray with the
-        dimension ``vertical_dim``, whose coordinate labels the output levels).
+        dimension ``vertical_dim``, whose coordinate labels the output levels). They are in the
+        unit of ``coord``.
     coord_type : str, optional
         type of level of the output. Currently unused.
         Intended for future use in the output metadata.
@@ -637,6 +660,7 @@ def interpolate_sleve_to_coord_levels(
     check_vertical_dim(data, vertical_dim)
     # raises the errors of the array function for the folding mode
     _validate(array.interpolate_sleve_to_coord_levels, np.array([0.0, 1.0]), np.array([0.0, 1.0]), [0.5], folding_mode)
+    h = _convert(h, "h", _HEIGHT_UNITS)
 
     out_dim = temporary_dim(data, vertical_dim)
     target, labels = levels_arg("target_coords", target_coords, data, vertical_dim, out_dim, nd=False)
@@ -676,9 +700,10 @@ def interpolate_sleve_to_theta_levels(
     data : xarray.DataArray
         field to interpolate
     h : xarray.DataArray
-        height. See :func:`interpolate_sleve_to_coord_levels`.
+        geometric height (m), converted from its "units" attribute ("m" or "km", any other unit
+        raises a ValueError). See :func:`interpolate_sleve_to_coord_levels`.
     theta : xarray.DataArray
-        potential temperature theta in K
+        potential temperature theta in K. Its "units" attribute is not used.
     target_theta : list of float
         target coordinate values in the range [1, 1000] K
     target_t_units : str
@@ -709,6 +734,7 @@ def interpolate_sleve_to_theta_levels(
         target_t_units,
         folding_mode,
     )
+    h = _convert(h, "h", _HEIGHT_UNITS)
 
     labels = values * _THETA_UNITS[target_t_units]
 
@@ -799,7 +825,8 @@ def interpolate_hybrid_to_pressure_levels(
         array with more than one dimension is not accepted.
     sp : xarray.DataArray or float
         Surface pressure (Pa). A number or a DataArray without ``vertical_dim`` whose dimensions
-        are dimensions of ``data``.
+        are dimensions of ``data``. The "units" attribute of the DataArray may be "Pa" (default)
+        or "hPa"; any other unit raises a ValueError.
     A : list, numpy.ndarray or xarray.DataArray
         A-coefficients defining the hybrid levels (1D). Must contain all the half-levels in
         ascending order with respect to the model level number. Required, since they are
@@ -816,12 +843,13 @@ def interpolate_hybrid_to_pressure_levels(
         ``aux_bottom_p``. A number or a DataArray without ``vertical_dim`` whose dimensions are
         dimensions of ``data``. Must be given together with ``aux_bottom_p``.
     aux_bottom_p : xarray.DataArray or float, optional
-        Pressures (Pa) of ``aux_bottom_data``.
+        Pressures (Pa) of ``aux_bottom_data``. The "units" attribute of a DataArray may be "Pa"
+        (default) or "hPa"; any other unit raises a ValueError.
     aux_top_data : xarray.DataArray or float, optional
         Auxiliary data for interpolation to targets above the top hybrid full-level and below
         ``aux_top_p``. Must be given together with ``aux_top_p``.
     aux_top_p : xarray.DataArray or float, optional
-        Pressures (Pa) of ``aux_top_data``.
+        Pressures (Pa) of ``aux_top_data``. As ``aux_bottom_p``.
     vertical_dim : str
         Name of the vertical dimension.
 
@@ -838,6 +866,8 @@ def interpolate_hybrid_to_pressure_levels(
     ValueError
         If ``A`` or ``B`` is missing, they are not 1D or of different length, or ``data`` has
         more levels than they define.
+    ValueError
+        If the "units" attribute of ``sp`` or of an auxiliary pressure is unsupported.
 
     """
     check_vertical_dim(data, vertical_dim)
@@ -846,6 +876,9 @@ def interpolate_hybrid_to_pressure_levels(
     _paired_aux(
         aux_bottom_data=aux_bottom_data, aux_bottom_p=aux_bottom_p, aux_top_data=aux_top_data, aux_top_p=aux_top_p
     )
+    sp = _convert(sp, "sp", _PRESSURE_UNITS)
+    aux_bottom_p = _convert(aux_bottom_p, "aux_bottom_p", _PRESSURE_UNITS)
+    aux_top_p = _convert(aux_top_p, "aux_top_p", _PRESSURE_UNITS)
 
     out_dim = temporary_dim(data, vertical_dim)
     target, labels = levels_arg("target_p", target_p, data, vertical_dim, out_dim)
@@ -911,11 +944,12 @@ def interpolate_hybrid_to_height_levels(
     q : xarray.DataArray
         Specific humidity on hybrid full-levels (kg/kg). See ``t``.
     zs : xarray.DataArray or float or None
-        Surface geopotential (m2/s2): a number or a DataArray without ``vertical_dim`` whose
+        Surface geopotential (m^2/s^2): a number or a DataArray without ``vertical_dim`` whose
         dimensions are dimensions of ``data``. Not used (and can be None) when ``h_type`` is
-        "geopotential" and ``h_reference`` is "ground".
+        "geopotential" and ``h_reference`` is "ground". Its "units" attribute is not used.
     sp : xarray.DataArray or float
-        Surface pressure (Pa). See ``zs``.
+        Surface pressure (Pa). The "units" attribute of the DataArray may be "Pa" (default) or
+        "hPa"; any other unit raises a ValueError. See ``zs``.
     A : list, numpy.ndarray or xarray.DataArray
         A-coefficients defining the hybrid levels (1D), required. See
         :func:`interpolate_hybrid_to_pressure_levels`.
@@ -955,7 +989,8 @@ def interpolate_hybrid_to_height_levels(
     ------
     ValueError
         If ``A`` or ``B`` is missing, they are not 1D or of different length, or ``data`` has
-        more levels than they define; if ``zs`` is None while it is needed.
+        more levels than they define; if ``zs`` is None while it is needed; if the "units"
+        attribute of ``sp`` is unsupported.
 
     """
     check_vertical_dim(data, vertical_dim)
@@ -967,6 +1002,7 @@ def interpolate_hybrid_to_height_levels(
     _paired_aux(
         aux_bottom_data=aux_bottom_data, aux_bottom_h=aux_bottom_h, aux_top_data=aux_top_data, aux_top_h=aux_top_h
     )
+    sp = _convert(sp, "sp", _PRESSURE_UNITS)
 
     out_dim = temporary_dim(data, vertical_dim)
     target, labels = levels_arg("target_h", target_h, data, vertical_dim, out_dim)
@@ -1039,12 +1075,14 @@ def interpolate_pressure_to_height_levels(
         array with more than one dimension is not accepted. The type of the height and the
         reference level are defined by ``h_type`` and ``h_reference``.
     z : xarray.DataArray
-        Geopotential (m2/s2) on the same pressure levels as ``data``. Its other dimensions must
-        be dimensions of ``data``, the missing ones are broadcast. The ``vertical_dim``
-        coordinate is ignored: the levels are matched with the ones of ``data`` by position.
+        Geopotential (m^2/s^2) on the same pressure levels as ``data``. Its "units" attribute is
+        not used. Its other dimensions must be dimensions of ``data``, the missing ones are
+        broadcast. The ``vertical_dim`` coordinate is ignored: the levels are matched with the
+        ones of ``data`` by position.
     zs : xarray.DataArray or float, optional
-        Surface geopotential (m2/s2): a number or a DataArray without ``vertical_dim`` whose
-        dimensions are dimensions of ``data``. Required when ``h_reference`` is "ground".
+        Surface geopotential (m^2/s^2): a number or a DataArray without ``vertical_dim`` whose
+        dimensions are dimensions of ``data``. Required when ``h_reference`` is "ground". Its
+        "units" attribute is not used.
     h_type : {"geometric", "geopotential"}, default="geometric"
         Type of height.
     h_reference : {"ground", "sea"}, default="ground"

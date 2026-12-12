@@ -18,7 +18,7 @@ from earthkit.data import (
 )
 
 from .. import array
-from ..array.interpolation import _PRESSURE_UNITS, _THETA_UNITS
+from .._units import _PRESSURE_UNITS, _THETA_UNITS
 from .multicolumn import collect, column_fieldlist, iter_columns
 
 __all__ = [

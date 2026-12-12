@@ -15,32 +15,9 @@ import xarray as xr
 from earthkit.meteo.utils.decorators import xarray_ufunc
 
 from .. import array
+from .._units import _HEIGHT_UNITS, _PRESSURE_UNITS, _to_si
 
 __all__ = ["vertical_integral_pressure", "vertical_integral_height"]
-
-_PRESSURE_UNITS = {"Pa": 1.0, "hPa": 100.0}
-_HEIGHT_UNITS = {"m": 1.0, "km": 1000.0}
-
-
-def _to_si(coord: xr.DataArray, name: str, units: dict[str, float] | None) -> xr.DataArray:
-    """Convert ``coord`` to SI units with its ``units`` attribute.
-
-    Missing units are taken to be the SI unit of ``name``. ``units`` is the mapping of the
-    supported units to their conversion factors; when None no conversion is done.
-    """
-    if units is None:
-        return coord
-
-    value = coord.attrs.get("units")
-    if value is None or value == "":
-        return coord
-    if not isinstance(value, str) or value not in units:
-        raise ValueError(
-            f'"{name}" has unsupported units: {value!r}. Its "units" attribute must be missing '
-            f"or one of {sorted(units)}."
-        )
-    factor = units[value]
-    return coord if factor == 1.0 else coord * factor
 
 
 def _vertical_coordinate(

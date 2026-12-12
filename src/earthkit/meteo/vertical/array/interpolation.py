@@ -15,6 +15,7 @@ from typing import Any, Literal
 from earthkit.utils.array import array_namespace
 from numpy.typing import ArrayLike
 
+from .._units import _PRESSURE_UNITS, _THETA_UNITS
 from .vertical import interpolate_monotonic
 
 __all__ = [
@@ -25,12 +26,10 @@ __all__ = [
 
 _FOLDING_MODES = ("low_fold", "high_fold", "undef_fold")
 
-# supported target units and the conversion factors to the units of the coordinate
-_PRESSURE_UNITS = {"Pa": 1.0, "hPa": 100.0}
+# the supported target units and their conversion factors are in vertical/_units.py
 _PRESSURE_MIN = 1.0  # Pa
 _PRESSURE_MAX = 120000.0  # Pa
 
-_THETA_UNITS = {"K": 1.0, "cK": 0.01}
 _THETA_MIN = 1.0  # K
 _THETA_MAX = 1000.0  # K
 

@@ -833,9 +833,11 @@ def test_xr_vertical_dim_errors():
 
 def test_xr_inputs_must_match_the_data():
     das, _ = _hybrid_3d()
-    # surface field with the vertical dimension
+    # surface field with the vertical dimension (without a units attribute: the unsupported
+    # "K" of the temperature would raise for the units of "sp" before the dimension is checked)
+    sp = xr.DataArray(das["t"].values, dims=das["t"].dims)
     with pytest.raises(ValueError, match="must not have the vertical dimension"):
-        vxr.interpolate_hybrid_to_pressure_levels(das["t"], [85000.0], das["t"], A_IFS, B_IFS)
+        vxr.interpolate_hybrid_to_pressure_levels(das["t"], [85000.0], sp, A_IFS, B_IFS)
     # surface field with an unknown dimension
     sp = xr.DataArray(np.ones((2, 2)), dims=("a", "b"))
     with pytest.raises(ValueError, match="must be dimensions"):
@@ -848,3 +850,207 @@ def test_xr_inputs_must_match_the_data():
     # target without the vertical dimension
     with pytest.raises(ValueError, match="must have the dimension"):
         vxr.interpolate_hybrid_to_pressure_levels(das["t"], das["sp"], das["sp"], A_IFS, B_IFS)
+
+
+# ---------------------------------------------------------------------------
+# conversion of the "units" attribute of the pressure and height inputs
+# ---------------------------------------------------------------------------
+
+
+def _with_units(values, units=None, dims="z"):
+    """1D/2D float DataArray with an optional "units" attribute."""
+    da = xr.DataArray(np.asarray(values, dtype=float), dims=dims)
+    return da if units is None else da.assign_attrs(units=units)
+
+
+def test_xr_interpolate_to_pressure_hpa_equals_pa():
+    """The pressure coordinate is converted from its "units" attribute; a missing one means Pa."""
+    p = np.array([100000.0, 92000.0, 80000.0, 60000.0, 30000.0, 10000.0])
+    t = np.linspace(260.0, 220.0, p.size)
+    da = xr.DataArray(t, dims="z", name="t")
+    targets = [900.0, 500.0]  # hPa
+
+    ref = varray.interpolate_to_pressure_levels(t, p, targets, target_p_units="hPa")
+
+    res = vxr.interpolate_to_pressure_levels(da, _with_units(p), targets, target_p_units="hPa")  # no attribute
+    res_hpa = vxr.interpolate_to_pressure_levels(da, _with_units(p / 100.0, "hPa"), targets, target_p_units="hPa")
+    res_pa = vxr.interpolate_to_pressure_levels(da, _with_units(p, "Pa"), targets, target_p_units="hPa")
+
+    assert np.isfinite(res.values).all()
+    for out in (res, res_hpa, res_pa):
+        assert_allclose(out.values, ref, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("units", ["bar", "hpa", 1.0])
+def test_xr_interpolate_to_pressure_unknown_units(units):
+    """An unsupported "units" attribute of the pressure coordinate raises, as in the integrals."""
+    da = xr.DataArray([3.0, 2.0, 1.0], dims="z")
+    p = xr.DataArray([100000.0, 80000.0, 50000.0], dims="z", attrs={"units": units})
+    with pytest.raises(ValueError, match='"p" has unsupported units'):
+        vxr.interpolate_to_pressure_levels(da, p, [85000.0])
+
+
+def test_xr_interpolate_to_pressure_empty_units_means_si():
+    """An empty "units" attribute is treated as SI, as in the integrals."""
+    da = xr.DataArray([3.0, 2.0, 1.0], dims="z")
+    p = _with_units([100000.0, 80000.0, 50000.0], "")
+    res = vxr.interpolate_to_pressure_levels(da, p, [85000.0])
+    assert_allclose(res.values, [2.25])
+
+
+def test_xr_interpolate_to_pressure_aux_coord_units():
+    """The auxiliary pressure coordinate is converted from its "units" attribute."""
+    t = np.array([[3.0, 3.2], [2.0, 2.2], [1.0, 1.2]])
+    p = np.array([100000.0, 80000.0, 50000.0])
+    da = xr.DataArray(t, dims=("z", "x"))
+    aux_data = xr.DataArray([3.5, 3.7], dims="x")
+
+    res = vxr.interpolate_to_pressure_levels(
+        da,
+        _with_units(p),
+        [102000.0],
+        aux_max_level_data=aux_data,
+        aux_max_level_coord=_with_units([105000.0] * 2, dims="x"),
+    )
+    res_hpa = vxr.interpolate_to_pressure_levels(
+        da,
+        _with_units(p / 100.0, "hPa"),
+        [102000.0],
+        aux_max_level_data=aux_data,
+        aux_max_level_coord=_with_units([1050.0] * 2, "hPa", dims="x"),
+    )
+    assert np.isfinite(res.values).all()
+    assert_allclose(res_hpa.values, res.values, rtol=1e-12, atol=1e-12)
+
+    bad = _with_units([105000.0] * 2, "bar", dims="x")
+    with pytest.raises(ValueError, match='"aux_max_level_coord" has unsupported units'):
+        vxr.interpolate_to_pressure_levels(
+            da, _with_units(p), [102000.0], aux_max_level_data=aux_data, aux_max_level_coord=bad
+        )
+
+
+def _sleve_inputs():
+    """Height and data on the sleve levels 0..3."""
+    h = np.array([800.0, 1800.0, 3200.0, 4900.0])
+    t = np.array([260.0, 255.0, 250.0, 242.0])
+    return h, t
+
+
+def test_xr_sleve_to_coord_height_units():
+    """The height of the sleve interpolation is converted from its "units" attribute."""
+    h, t = _sleve_inputs()
+    coord = np.array([900.0, 800.0, 700.0, 600.0])
+    targets = [850.0, 650.0]
+    da = xr.DataArray(t, dims="z")
+    dc = xr.DataArray(coord, dims="z")
+
+    ref = varray.interpolate_sleve_to_coord_levels(t, h, coord, targets)
+    for units, values in [(None, h), ("m", h), ("km", h / 1000.0)]:
+        out = vxr.interpolate_sleve_to_coord_levels(da, _with_units(values, units), dc, targets)
+        assert np.isfinite(out.values).all()
+        assert_allclose(out.values, ref, rtol=1e-12, atol=1e-12)
+
+    with pytest.raises(ValueError, match='"h" has unsupported units'):
+        vxr.interpolate_sleve_to_coord_levels(da, _with_units(h, "gpm"), dc, targets)
+
+
+def test_xr_sleve_to_theta_height_units():
+    """The height of the theta sleve interpolation is converted from its "units" attribute."""
+    h, t = _sleve_inputs()
+    theta = np.array([300.0, 310.0, 320.0, 330.0])
+    targets = [305.0, 325.0]
+    da = xr.DataArray(t, dims="z")
+    dt = xr.DataArray(theta, dims="z")
+
+    ref = varray.interpolate_sleve_to_theta_levels(t, h, theta, targets)
+    for units, values in [(None, h), ("m", h), ("km", h / 1000.0)]:
+        out = vxr.interpolate_sleve_to_theta_levels(da, _with_units(values, units), dt, targets)
+        assert np.isfinite(out.values).all()
+        assert_allclose(out.values, ref, rtol=1e-12, atol=1e-12)
+
+    # theta is not a pressure/height coordinate: its attribute is not used
+    out = vxr.interpolate_sleve_to_theta_levels(da, _with_units(h), dt.assign_attrs(units="arbitrary"), targets)
+    assert_allclose(out.values, ref, rtol=1e-12, atol=1e-12)
+
+    with pytest.raises(ValueError, match='"h" has unsupported units'):
+        vxr.interpolate_sleve_to_theta_levels(da, _with_units(h, "ft"), dt, targets)
+
+
+def test_xr_hybrid_to_pressure_surface_pressure_units():
+    """The surface pressure and the auxiliary pressures are converted from their "units" attribute."""
+    das, arrays = _hybrid_3d()
+    targets = [85000.0, 50000.0, 95100.0]
+    aux_d = arrays["t"][-1] + 1.0
+    aux_p = np.full((NY, NX), 95200.0)
+    aux = dict(aux_bottom_data=xr.DataArray(aux_d, dims=("y", "x")), aux_bottom_p=xr.DataArray(aux_p, dims=("y", "x")))
+
+    expected = vxr.interpolate_hybrid_to_pressure_levels(das["t"], targets, das["sp"], A_IFS, B_IFS, **aux)
+
+    sp_hpa = xr.DataArray(
+        das["sp"].values / 100.0, dims=das["sp"].dims, coords=das["sp"].coords, attrs={"units": "hPa"}
+    )
+    aux_hpa = dict(
+        aux_bottom_data=aux["aux_bottom_data"],
+        aux_bottom_p=xr.DataArray(aux_p / 100.0, dims=("y", "x"), attrs={"units": "hPa"}),
+    )
+    res = vxr.interpolate_hybrid_to_pressure_levels(das["t"], targets, sp_hpa, A_IFS, B_IFS, **aux_hpa)
+    assert np.isfinite(res.values).all()
+    assert_allclose(res.values, expected.values, rtol=1e-12, atol=1e-12)
+
+    with pytest.raises(ValueError, match='"sp" has unsupported units'):
+        vxr.interpolate_hybrid_to_pressure_levels(
+            das["t"], [85000.0], das["sp"].assign_attrs(units="psi"), A_IFS, B_IFS
+        )
+    with pytest.raises(ValueError, match='"aux_bottom_p" has unsupported units'):
+        vxr.interpolate_hybrid_to_pressure_levels(
+            das["t"],
+            [85000.0],
+            das["sp"],
+            A_IFS,
+            B_IFS,
+            aux_bottom_data=aux["aux_bottom_data"],
+            aux_bottom_p=xr.DataArray(aux_p, dims=("y", "x"), attrs={"units": "bar"}),
+        )
+
+
+def test_xr_hybrid_to_height_pressure_units_and_geopotential_ignored():
+    """The surface pressure is converted; the geopotential "units" attribute is not used."""
+    das, _ = _hybrid_3d()
+    targets = [1000.0, 5000.0]
+    expected = vxr.interpolate_hybrid_to_height_levels(
+        das["t"], targets, das["t"], das["q"], das["zs"], das["sp"], A_IFS, B_IFS
+    )
+
+    sp_hpa = xr.DataArray(
+        das["sp"].values / 100.0, dims=das["sp"].dims, coords=das["sp"].coords, attrs={"units": "hPa"}
+    )
+    zs = das["zs"].assign_attrs(units="m^2/s^2")  # geopotential: the attribute is not checked
+    res = vxr.interpolate_hybrid_to_height_levels(das["t"], targets, das["t"], das["q"], zs, sp_hpa, A_IFS, B_IFS)
+    assert np.isfinite(res.values).all()
+    assert_allclose(res.values, expected.values, rtol=1e-12, atol=1e-12)
+
+    with pytest.raises(ValueError, match='"sp" has unsupported units'):
+        vxr.interpolate_hybrid_to_height_levels(
+            das["t"], targets, das["t"], das["q"], das["zs"], das["sp"].assign_attrs(units="psi"), A_IFS, B_IFS
+        )
+
+
+def test_xr_pressure_to_height_geopotential_attrs_ignored():
+    """The coordinate of the pressure-to-height interpolation is a geopotential: no conversion."""
+    das, _ = _pl_3d()
+    targets = [1000.0, 5000.0]
+    expected = vxr.interpolate_pressure_to_height_levels(das["t"], targets, das["z"], das["zs"])
+
+    z = das["z"].assign_attrs(units="m^2/s^2")
+    zs = das["zs"].assign_attrs(units="m^2/s^2")
+    res = vxr.interpolate_pressure_to_height_levels(das["t"], targets, z, zs)
+    assert np.isfinite(res.values).all()
+    assert_allclose(res.values, expected.values, rtol=1e-12, atol=1e-12)
+
+
+def test_xr_interpolate_monotonic_coord_units_ignored():
+    """The coordinate of interpolate_monotonic is an arbitrary field: its attribute is not used."""
+    da = xr.DataArray([3.0, 2.0, 1.0], dims="z")
+    dc = xr.DataArray([100000.0, 80000.0, 50000.0], dims="z", attrs={"units": "arbitrary"})
+    res = vxr.interpolate_monotonic(da, dc, [85000.0])
+    assert_allclose(res.values, [2.25])
