@@ -789,6 +789,50 @@ def test_ab_metadata_parsed_once_per_source(monkeypatch):
         np.testing.assert_array_equal(out[i].to_numpy(), ref[i % 2].to_numpy())
 
 
+@pytest.mark.parametrize("levels", [None, [1]])
+def test_ab_malformed_metadata_before_any_computation(monkeypatch, levels):
+    # the A and B inferred from the metadata of a surface pressure field go through the same
+    # checks as in get_hybrid_level_parameters: the last column, whose NV/pv metadata gives
+    # coefficients of unequal lengths (NV=5 with 5 pv values), fails BEFORE any column is
+    # computed, also when the requested levels would not show the malformed coefficients
+    module = import_module("earthkit.meteo.vertical.fieldlist.vertical")
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    order = list(reversed(_perm()))  # the columns of pressure_on_hybrid_levels, in order
+    bad = order[-1]
+    # the coefficients of a field with NV=5 and 5 pv values, sliced as the metadata parser does
+    pv = [0.0, 100.0, 1.0, 0.5, 1.0]
+    malformed = (np.array(pv[:2]), np.array(pv[2:]))
+
+    parsed = []
+
+    def fake_from(*args):
+        # the metadata parser, run on the surface pressure field of a column: the last column
+        # behaves like a field with malformed coefficients (A and B of different lengths)
+        sp = args[0]
+        key = (sp.get("time.step"), int(sp.get("ensemble.member")))
+        parsed.append(key)
+        return malformed if key == bad else (A, B)
+
+    computed = []
+    real = module.array.pressure_on_hybrid_levels
+
+    def spy(*args, **kwargs):
+        computed.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, "hybrid_level_parameters_from_fieldlist", fake_from)
+    monkeypatch.setattr(module.array, "pressure_on_hybrid_levels", spy)
+
+    with pytest.raises(ValueError, match="A and B must have the same length"):
+        vertical.pressure_on_hybrid_levels(_sp(), levels=levels)
+
+    # the coefficients of every column were checked, in the order of the columns, and no
+    # column was computed before the error of the malformed one
+    assert parsed == order
+    assert computed == []
+
+
 # --------------------------------------------------------------------------------------
 # errors: missing and ambiguous sp and zs
 # --------------------------------------------------------------------------------------

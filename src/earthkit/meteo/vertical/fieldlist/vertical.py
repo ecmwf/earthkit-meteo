@@ -110,8 +110,12 @@ class _HybridABs:
             A_, B_ = hybrid_level_parameters_from_fieldlist(sp_field)
             if A_ is not None:
                 # the coefficients come from the metadata of the surface pressure field alone:
-                # they are the same for every column using that field
-                AB = (A_, B_)
+                # they are the same for every column using that field. The same checks as in
+                # get_hybrid_level_parameters (e.g. equal lengths of A and B) are made on them,
+                # without re-parsing any metadata: with A and B both given its call reads no
+                # field. A malformed coefficient metadata (e.g. NV=5 with 5 pv values) is then
+                # rejected here, before any computation.
+                AB = get_hybrid_level_parameters(A=A_, B=B_)
                 by_sp[id(sp_field)] = AB
             else:
                 # they are inferred from the metadata of the surface pressure field and, in
