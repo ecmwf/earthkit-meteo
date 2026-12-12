@@ -47,6 +47,11 @@ B = np.array([0.0, 0.0, 0.2, 0.7, 1.0])
 # the data are on the lowest 3 levels (a contiguous subset including the bottom one)
 HLEVELS = (2, 3, 4)
 
+# the message of every implementation when zs is missing while it is used: zs is unused for the
+# geopotential height above the ground on hybrid levels and above the sea level on pressure levels
+ZS_REQUIRED_HYBRID = '"zs" must be provided unless "h_type" is "geopotential" and "h_reference" is "ground"'
+ZS_REQUIRED_PRESSURE = '"zs" must be provided when "h_reference" is "ground"'
+
 
 def _perm():
     # the columns in the order they appear in the data (shuffled)
@@ -647,6 +652,46 @@ def test_interpolate_pressure_to_height_levels_zs_is_optional_above_sea():
 
     _check(out, _columns(levels), "d", "K", "height_above_mean_sea_level")
 
+    # zs is unused above the sea level: the result does not depend on it
+    ref = vertical.interpolate_pressure_to_height_levels(_d(), targets, _z(), zs=_zs(), h_reference="sea")
+    assert len(out) == len(ref)
+    for f, g in zip(out, ref):
+        np.testing.assert_array_equal(f.to_numpy(), g.to_numpy())
+
+
+@pytest.mark.parametrize("h_type", ["geometric", "geopotential"])
+def test_interpolate_pressure_to_height_levels_zs_none_above_sea(h_type):
+    # the rule does not depend on the type of height: zs is never used above the sea level
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    targets = [1000.0, 1500.0]
+    out = vertical.interpolate_pressure_to_height_levels(_d(), targets, _z(), h_type=h_type, h_reference="sea")
+    ref = vertical.interpolate_pressure_to_height_levels(
+        _d(), targets, _z(), zs=_zs(), h_type=h_type, h_reference="sea"
+    )
+    assert len(out) == len(ref)
+    for f, g in zip(out, ref):
+        np.testing.assert_array_equal(f.to_numpy(), g.to_numpy())
+
+
+@pytest.mark.parametrize("h_type", ["geometric", "geopotential"])
+def test_interpolate_pressure_to_height_levels_zs_none_above_ground(h_type):
+    # zs is used above the ground, whatever the type of height: None is an early error
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    # the default h_reference is "ground" and the default zs is None
+    with pytest.raises(ValueError, match=ZS_REQUIRED_PRESSURE):
+        vertical.interpolate_pressure_to_height_levels(_d(), [1000.0], _z(), h_type=h_type)
+
+    # the error comes before the columns are matched
+    z = _fl([f for f in _z() if (f.get("time.step"), int(f.get("ensemble.member"))) != (STEPS[1], 1)])
+    with pytest.raises(ValueError, match=ZS_REQUIRED_PRESSURE):
+        vertical.interpolate_pressure_to_height_levels(_d(), [1000.0], z, zs=None, h_type=h_type)
+
+    # a value is accepted, also a number
+    out = vertical.interpolate_pressure_to_height_levels(_d(), [1000.0], _z(), zs=100.0, h_type=h_type)
+    assert len(out) == len(KEYS)
+
 
 def test_interpolate_pressure_to_height_levels_fieldlist_targets_per_column():
     import earthkit.meteo.vertical.fieldlist as vertical
@@ -954,6 +999,54 @@ def test_interpolate_hybrid_to_height_levels_multicolumn(h_type, h_reference):
     assert sum(np.isnan(out[5 * i + 3].to_numpy()).all() for i in range(len(KEYS))) >= 1
 
 
+def test_interpolate_hybrid_to_height_levels_zs_none_when_unused():
+    # zs is not used for the geopotential height above the ground: None is accepted
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    h_type, h_reference = "geopotential", "ground"
+    heights = [_ref_hybrid_height(n, h_type, h_reference) for n in range(len(KEYS))]
+    lo = max(h[-1].max() for h in heights)  # the lowest level
+    hi = min(h[0].min() for h in heights)  # the highest level
+    targets = [float(np.round(lo + 0.5 * (hi - lo))), float(np.round(hi + 1000.0))]
+
+    out = vertical.interpolate_hybrid_to_height_levels(
+        _hd(), targets, _t(), _q(), None, _sp(), A=A, B=B, h_type=h_type, h_reference=h_reference
+    )
+
+    def levels(n):
+        return list(zip(targets, _ref_interp(heights[n], _hybrid_data(n), targets)))
+
+    _check(out, _columns(levels), "d", "K", HEIGHT_TYPES[h_reference])
+    for i in range(len(KEYS)):
+        assert not np.isnan(out[2 * i].to_numpy()).any()
+
+    # the result does not depend on zs
+    ref = vertical.interpolate_hybrid_to_height_levels(
+        _hd(), targets, _t(), _q(), _hzs(), _sp(), A=A, B=B, h_type=h_type, h_reference=h_reference
+    )
+    assert len(out) == len(ref)
+    for f, g in zip(out, ref):
+        np.testing.assert_array_equal(f.to_numpy(), g.to_numpy())
+
+
+@pytest.mark.parametrize("h_type,h_reference", [("geometric", "ground"), ("geometric", "sea"), ("geopotential", "sea")])
+def test_interpolate_hybrid_to_height_levels_zs_none_when_needed(h_type, h_reference):
+    # unlike the geopotential height above the ground, every other height needs zs
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    with pytest.raises(ValueError, match=ZS_REQUIRED_HYBRID):
+        vertical.interpolate_hybrid_to_height_levels(
+            _hd(), [1500.0], _t(), _q(), None, _sp(), A=A, B=B, h_type=h_type, h_reference=h_reference
+        )
+
+    # the error comes before the columns are matched
+    t = _fl([f for f in _t() if (f.get("time.step"), int(f.get("ensemble.member"))) != (STEPS[1], 1)])
+    with pytest.raises(ValueError, match=ZS_REQUIRED_HYBRID):
+        vertical.interpolate_hybrid_to_height_levels(
+            _hd(), [1500.0], t, _q(), None, _sp(), A=A, B=B, h_type=h_type, h_reference=h_reference
+        )
+
+
 def test_interpolate_hybrid_to_height_levels_default_is_geometric_above_ground():
     import earthkit.meteo.vertical.fieldlist as vertical
 
@@ -1248,7 +1341,8 @@ def test_interpolate_hybrid_to_height_levels_missing_partners():
         call(_hd(), targets, _t(), _q(), zs, _sp())
     with pytest.raises(ValueError, match=r'"zs" must contain single-level fields'):
         call(_hd(), targets, _t(), _q(), _q(), _sp())
-    with pytest.raises(ValueError, match='"zs" must be a Field or a FieldList'):
+    # zs is not given: an error unless the computation does not use it
+    with pytest.raises(ValueError, match=ZS_REQUIRED_HYBRID):
         vertical.interpolate_hybrid_to_height_levels(_hd(), targets, _t(), _q(), None, _sp(), A=A, B=B)
     with pytest.raises(ValueError, match='"t" must be a Field or a FieldList'):
         vertical.interpolate_hybrid_to_height_levels(_hd(), targets, None, _q(), _hzs(), _sp(), A=A, B=B)

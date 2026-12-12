@@ -20,6 +20,8 @@ from earthkit.meteo.utils.fieldlist import pressure_from_metadata
 from .. import array
 from .columns import match_columns, split_columns
 
+__all__ = ["vertical_integral_pressure", "vertical_integral_height"]
+
 # Vertical level types the geometric height can be taken from.
 _HEIGHT_LEVEL_TYPES = ("height_above_ground_level", "height_above_mean_sea_level")
 

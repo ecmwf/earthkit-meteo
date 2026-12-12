@@ -17,6 +17,8 @@ from numpy.typing import ArrayLike
 
 from earthkit.meteo import constants
 
+__all__ = ["vertical_integral_pressure", "vertical_integral_height"]
+
 
 def _vertical_axis(xp: Any, data: ArrayLike, vertical_dim: int) -> int:
     """Return the non-negative position of the vertical axis of ``data``."""
@@ -127,18 +129,26 @@ def _vertical_sum(
     ``0.5`` is always applied to the weights, before the products with the data, so that
     the products and sums cannot overflow when the result is representable. The vertical
     axis is never moved.
+
+    Integer and bool ``data`` and coordinates are converted to float64 before any
+    arithmetic (the same policy as the interpolation functions): unsigned integer
+    coordinates would wrap around in the weight differences and integer data could be
+    truncated in the products and sums. Float and complex dtypes are kept as they are.
     """
+    # integer (e.g. unsigned) data and coordinates must give floating point values and
+    # weights before the differences and the products below
+    if bool(xp.isdtype(data.dtype, ("integral", "bool"))):
+        data = xp.astype(data, xp.float64)
+
     if rho is not None:
         data = data * rho
+
+    if bool(xp.isdtype(x.dtype, ("integral", "bool"))):
+        x = xp.astype(x, xp.float64)
 
     if interfaces:
         w = xp.abs(_vertical_slice(x, axis, 1, None) - _vertical_slice(x, axis, None, -1))
         return xp.sum(data * w, axis=axis)
-
-    # integer coordinates must give floating point weights like in "0.5 * x"
-    dtype = (0.5 * _vertical_slice(x, axis, 0, 1)).dtype
-    if x.dtype != dtype:
-        x = xp.astype(x, dtype)
 
     nlev = data.shape[axis]
     # the factor 0.5 is applied to the weights, before the products with the data, so that
@@ -203,7 +213,8 @@ def vertical_integral_pressure(data: ArrayLike, p: ArrayLike, vertical_dim: int 
     -------
     ArrayLike
         The vertically integrated data. The shape is the shape of ``data`` with the
-        vertical axis removed. NaN values in the input propagate to the output.
+        vertical axis removed. NaN values in the input propagate to the output. Integer
+        (also unsigned) and bool ``data``, ``p`` values are computed in float64.
 
     Raises
     ------
@@ -319,7 +330,8 @@ def vertical_integral_height(
     -------
     ArrayLike
         The vertically integrated data. The shape is the shape of ``data`` with the
-        vertical axis removed. NaN values in the input propagate to the output.
+        vertical axis removed. NaN values in the input propagate to the output. Integer
+        (also unsigned) and bool ``data`` and ``h`` values are computed in float64.
 
     Raises
     ------

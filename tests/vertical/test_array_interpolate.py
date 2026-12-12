@@ -1394,18 +1394,56 @@ def test_array_interpolate_monotonic_unsigned_aux(mode, coord_dtype, target_dtyp
 
 
 @pytest.mark.parametrize("xp, device", NUMPY)
-def test_array_interpolate_monotonic_unsigned_data_dtype_kept(xp, device):
-    """The output dtype is still that of the data when the coords are unsigned ints."""
-    data = xp.asarray(np.array([10, 7, 4, 1]).astype("int32"), device=device)
+@pytest.mark.parametrize("data_dtype", ["int32", "uint16"])
+def test_array_interpolate_monotonic_integer_data_converted(xp, device, data_dtype):
+    """Integer data is interpolated in float64: no truncation, nan out of range."""
+    data = xp.asarray(np.array([10, 7, 4, 1]).astype(data_dtype), device=device)
     coord = xp.asarray(np.array(_UINT_LEVELS).astype("uint16"), device=device)
-    target = xp.asarray(np.array([175, 100]).astype("uint16"), device=device)
+    # 250 and 25 are outside the coordinate range [50, 200]: they must give nan
+    target = xp.asarray(np.array([250, 175, 120, 100, 25]).astype("uint16"), device=device)
 
     r = vertical.interpolate_monotonic(data, coord, target, "linear")
-    assert r.dtype == data.dtype
 
-    ref = vertical.interpolate_monotonic(data, xp.astype(coord, xp.float64), xp.astype(target, xp.float64), "linear")
-    assert ref.dtype == data.dtype
+    # the output is float64: not the truncated integers of the input dtype
+    assert r.dtype == xp.float64
+    # hand-computed values: 175 -> (10 + 7) / 2; 120 -> 0.4 * 7 + 0.6 * 4; 100 -> 4
+    expected = xp.asarray(np.array([np.nan, 8.5, 5.2, 4.0, np.nan]), device=device)
+    assert xp.allclose(r, expected, equal_nan=True)
+
+    # the same result as with the data converted to float64 beforehand
+    ref = vertical.interpolate_monotonic(
+        xp.astype(data, xp.float64), xp.astype(coord, xp.float64), xp.astype(target, xp.float64), "linear"
+    )
+    assert ref.dtype == r.dtype
     assert xp.allclose(r, ref, equal_nan=True)
+
+
+@pytest.mark.parametrize("xp, device", NUMPY)
+@pytest.mark.parametrize("mode", ["linear", "log"])
+def test_array_interpolate_monotonic_integer_data_nan_out_of_range(xp, device, mode):
+    """Out-of-range targets give nan with multi-column integer data.
+
+    The nan assignment used to raise with the integer output dtype (nan cannot be
+    stored in an integer array).
+    """
+    data = xp.asarray(np.array([[10, 12], [7, 8], [4, 5], [1, 2]]).astype("int32"), device=device)
+    coord = xp.asarray(np.array(_UINT_LEVELS).astype("uint16"), device=device)
+    target = xp.asarray(np.array([250, 175, 25]).astype("uint16"), device=device)
+
+    r = vertical.interpolate_monotonic(data, coord, target, mode)
+
+    assert r.dtype == xp.float64
+    assert r.shape == (3, 2)
+    # the out-of-range targets are nan in every column
+    assert bool(xp.all(xp.isnan(r[0])))
+    assert bool(xp.all(xp.isnan(r[-1])))
+    # the in-range target 175 is between the levels 200 (10, 12) and 150 (7, 8)
+    if mode == "linear":
+        expected_mid = np.array([8.5, 10.0])
+    else:
+        f = np.log(175 / 200) / np.log(150 / 200)
+        expected_mid = np.array([10.0 - 3.0 * f, 12.0 - 4.0 * f])
+    assert xp.allclose(r[1], xp.asarray(expected_mid, device=device))
 
 
 # the levels used for the isclose boundary checks: the target one step outside the
@@ -1485,12 +1523,12 @@ def test_array_interpolate_monotonic_unsigned_isclose_generic_namespace(
         ("bool", "float64"),
     ],
 )
-def test_array_interpolate_monotonic_as_float_coord_dtype(dtype, expected):
-    """Only integer and bool coords are converted, float and complex dtypes are kept."""
-    from earthkit.meteo.vertical.array.monotonic import _as_float_coord
+def test_array_interpolate_monotonic_as_float_dtype(dtype, expected):
+    """Only integer and bool values are converted, float and complex dtypes are kept."""
+    from earthkit.meteo.vertical.array.monotonic import _as_float
 
     x = _NUMPY_NAMESPACE.asarray(np.array([200, 100], dtype=dtype))
-    out = _as_float_coord(_NUMPY_NAMESPACE, x)
+    out = _as_float(_NUMPY_NAMESPACE, x)
 
     assert str(out.dtype) == expected
     if expected == dtype:

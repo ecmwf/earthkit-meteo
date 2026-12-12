@@ -28,8 +28,23 @@ __all__ = [
 
 
 def _float_dtype(data: xr.DataArray) -> np.dtype:
-    """Data type of the SLEVE results: the one of ``data`` when floating point, else float64."""
+    """Data type of the interpolation results: the one of ``data`` when floating point, else float64.
+
+    The array functions compute integer and bool data in float64; with dask the result must
+    declare that data type, not the integer one of the data.
+    """
     return data.dtype if np.issubdtype(data.dtype, np.floating) else np.dtype("float64")
+
+
+def _monotonic_dtype(data: xr.DataArray) -> np.dtype:
+    """Data type of the monotonic interpolation results: float64 for integer and bool data, else the one of ``data``.
+
+    The array function ``interpolate_monotonic`` computes integer and bool data in float64 and
+    keeps every other data type (float and complex).
+    """
+    if np.issubdtype(data.dtype, np.integer) or np.issubdtype(data.dtype, np.bool_):
+        return np.dtype("float64")
+    return data.dtype
 
 
 def _validate(func, *args) -> None:
@@ -409,7 +424,8 @@ def interpolate_monotonic(
         has the size of the number of targets. Its coordinate holds the target levels. The name,
         attributes and the coordinates not depending on ``vertical_dim`` are the ones of
         ``data``. The values are NaN where the interpolation is not possible; for "nearest" the
-        value of the closest end level is used outside the coordinate range.
+        value of the closest end level is used outside the coordinate range. Integer and bool
+        ``data`` gives a float64 result.
 
     Raises
     ------
@@ -457,6 +473,7 @@ def interpolate_monotonic(
         vertical_dim=vertical_dim,
         out_dim=out_dim,
         out_labels=labels,
+        dtype=_monotonic_dtype(data),
         fixed={"interpolation": interpolation, **fixed},
     )
 
@@ -568,6 +585,7 @@ def interpolate_to_pressure_levels(
         vertical_dim=vertical_dim,
         out_dim=out_dim,
         out_labels=labels,
+        dtype=_monotonic_dtype(data),
         fixed={"target_p_units": target_p_units, "interpolation": interpolation, **fixed},
     )
 

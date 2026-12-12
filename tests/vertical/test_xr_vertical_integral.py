@@ -590,6 +590,84 @@ def test_dask_3d_with_partial_rank_coordinate():
 
 
 # -----------------------------------------------------------------------------
+# integer and unsigned inputs: computed in float64 like in the array module
+# -----------------------------------------------------------------------------
+
+# the float64 values above as whole numbers; the interface pressures are scaled down to fit
+# into uint16 (P_INTF ends at 70000 Pa)
+F_I = np.array([[1, 2], [2, 4], [3, 6]])
+P_I = np.array([10000, 20000, 40000])
+P_INTF_I = np.array([5000, 15000, 30000, 60000])
+H_I = np.array([0, 1000, 2000])
+H_INTF_I = np.array([100, 600, 1500, 3000])
+RHO_I = np.array([1, 2, 3])
+
+
+def _idata(values, dims, dtype):
+    """Create a DataArray with the values of ``values`` cast to the integer ``dtype``."""
+    import xarray as xr
+
+    return xr.DataArray(np.asarray(values, dtype=dtype), dims=dims, name=None)
+
+
+@pytest.mark.parametrize("dtype", ["int32", "uint16"])
+@pytest.mark.parametrize("chunked", [False, True], ids=["eager", "dask"])
+def test_pressure_integer_inputs(dtype, chunked):
+    from earthkit.meteo.vertical.xarray import vertical_integral_pressure
+
+    da = _dask() if chunked else None
+
+    def make(values, dims):
+        res = _idata(values, dims, dtype)
+        return res.chunk({d: 1 for d in res.dims}) if chunked else res
+
+    # the very same values as float64 numbers give the same integral
+    expected_levels = vertical_integral_pressure(_data(), _coord(P, "z"))
+    expected_interfaces = vertical_integral_pressure(_data(), _coord(P_INTF_I, INTF))
+    for coord, expected in ((make(P_I, ("z",)), expected_levels), (make(P_INTF_I, (INTF,)), expected_interfaces)):
+        res = vertical_integral_pressure(make(F_I, ("z", "cell")), coord)
+
+        # the integer input is declared and computed as float64, also before compute
+        assert res.dtype == np.float64
+        if chunked:
+            assert isinstance(res.data, da.Array)
+        res = res.compute()
+        assert res.dtype == np.float64
+        np.testing.assert_allclose(res, expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize("dtype", ["int32", "uint16"])
+@pytest.mark.parametrize("chunked", [False, True], ids=["eager", "dask"])
+def test_height_integer_inputs(dtype, chunked):
+    from earthkit.meteo.vertical.xarray import vertical_integral_height
+
+    da = _dask() if chunked else None
+
+    def make(values, dims):
+        res = _idata(values, dims, dtype)
+        return res.chunk({d: 1 for d in res.dims}) if chunked else res
+
+    # the very same values as float64 numbers give the same integral
+    expected_levels = vertical_integral_height(_data(), _coord(H, "z"))
+    expected_interfaces = vertical_integral_height(_data(), _coord(H_INTF_I, INTF))
+    expected_rho = vertical_integral_height(_data(), _coord(H, "z"), rho=_coord(RHO_I, "z"))
+    for coord, rho, expected in (
+        (make(H_I, ("z",)), None, expected_levels),
+        (make(H_INTF_I, (INTF,)), None, expected_interfaces),
+        (make(H_I, ("z",)), make(RHO_I, ("z",)), expected_rho),
+    ):
+        res = vertical_integral_height(make(F_I, ("z", "cell")), coord, rho=rho)
+
+        # the integer input is declared and computed as float64, also before compute
+        assert res.dtype == np.float64
+        if chunked:
+            assert isinstance(res.data, da.Array)
+        res = res.compute()
+        assert res.dtype == np.float64
+        np.testing.assert_allclose(res, expected, rtol=1e-12)
+
+
+# -----------------------------------------------------------------------------
 # errors
 # -----------------------------------------------------------------------------
 

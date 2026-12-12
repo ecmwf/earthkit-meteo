@@ -411,6 +411,39 @@ def test_height_on_hybrid_levels_invalid_h_type_and_reference():
         vertical.height_on_hybrid_levels(_t(), _q(), _zs(), _sp(), A=A, B=B, h_reference="other")
 
 
+# zs is only optional where the computation does not use it
+ZS_NEEDED = [("geometric", "ground"), ("geometric", "sea"), ("geopotential", "sea")]
+ZS_REQUIRED = '"zs" must be provided unless "h_type" is "geopotential" and "h_reference" is "ground"'
+
+
+def test_height_on_hybrid_levels_zs_none_when_unused():
+    # zs is not used for the geopotential height above the ground: None is accepted
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    h_type, h_reference = "geopotential", "ground"
+    kw = dict(A=A, B=B, h_type=h_type, h_reference=h_reference)
+    out = vertical.height_on_hybrid_levels(_t(), _q(), None, _sp(), **kw)
+    ref = vertical.height_on_hybrid_levels(_t(), _q(), _zs(), _sp(), **kw)
+
+    _check(out, "gh", "gpm", list(LEVELS), lambda n: _ref_height(n, h_type, h_reference))
+    assert len(out) == len(ref)
+    for f, g in zip(out, ref):
+        np.testing.assert_array_equal(f.to_numpy(), g.to_numpy())
+
+
+@pytest.mark.parametrize("h_type,h_reference", ZS_NEEDED)
+def test_height_on_hybrid_levels_zs_none_when_needed(h_type, h_reference):
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    with pytest.raises(ValueError, match=ZS_REQUIRED):
+        vertical.height_on_hybrid_levels(_t(), _q(), None, _sp(), A=A, B=B, h_type=h_type, h_reference=h_reference)
+
+    # the error is raised before the columns are matched: a missing column in q does not hide it
+    q = _fl([f for f in _q() if (f.get("time.step"), int(f.get("ensemble.member"))) != (STEPS[1], 1)])
+    with pytest.raises(ValueError, match=ZS_REQUIRED):
+        vertical.height_on_hybrid_levels(_t(), q, None, _sp(), A=A, B=B, h_type=h_type, h_reference=h_reference)
+
+
 # --------------------------------------------------------------------------------------
 # the output template, the single column, column_keys
 # --------------------------------------------------------------------------------------
@@ -697,9 +730,15 @@ def test_sp_and_zs_not_given(function):
     call = SURFACE_FUNCTIONS[function]
     with pytest.raises(ValueError, match='"sp" must be a Field or a FieldList'):
         call(vertical, _t(), _q(), _zs(), None, A=A, B=B)
-    if function != "thickness":
+    if function == "height":
+        # zs is optional only for the geopotential height above the ground, and this is the default
+        with pytest.raises(ValueError, match=ZS_REQUIRED):
+            call(vertical, _t(), _q(), None, _sp(), A=A, B=B)
+    elif function == "geopotential":
+        # the geopotential on hybrid levels always uses zs
         with pytest.raises(ValueError, match='"zs" must be a Field or a FieldList'):
             call(vertical, _t(), _q(), None, _sp(), A=A, B=B)
+    if function != "thickness":
         with pytest.raises(ValueError, match='"zs" must be a Field or a FieldList'):
             call(vertical, _t(), _q(), 10.0, _sp(), A=A, B=B)
 

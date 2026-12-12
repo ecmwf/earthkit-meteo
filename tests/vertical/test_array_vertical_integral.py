@@ -618,7 +618,12 @@ def test_high_level_wrappers_match_array(vertical_dim):
 
 
 def _reference_weights(x, nlev):
-    # x has the vertical axis first and the dimensionality of the data
+    # x has the vertical axis first and the dimensionality of the data. The weights
+    # are always built in a float dtype: integer and bool coordinates are converted
+    # to float64 by the implementation and the reference must not reproduce the
+    # differences in the raw integer dtype (they would truncate or wrap around)
+    if not (np.issubdtype(x.dtype, np.floating) or np.issubdtype(x.dtype, np.complexfloating)):
+        x = x.astype("float64")
     if x.shape[0] == nlev + 1:
         return np.abs(x[1:] - x[:-1])
     mid = 0.5 * (x[:-1] + x[1:])
@@ -628,7 +633,11 @@ def _reference_weights(x, nlev):
 
 
 def _reference_integral(data, x, rho=None, vertical_dim=0, gravity=False):
-    # the trapezoidal/layer sum with the weights built explicitly, vertical axis first
+    # the trapezoidal/layer sum with the weights built explicitly, vertical axis first.
+    # Integer and bool data are computed in float64: this is the dtype policy of the
+    # implementation (see _vertical_sum), not the raw promotion of the dtypes
+    if not (np.issubdtype(data.dtype, np.floating) or np.issubdtype(data.dtype, np.complexfloating)):
+        data = data.astype("float64")
     data = np.moveaxis(data, vertical_dim, 0)
 
     def _first(a):
@@ -734,13 +743,15 @@ def test_equals_reference_1d_data(vertical_dim):
         np.testing.assert_allclose(res, expected, rtol=1e-12, atol=0)
 
 
-@pytest.mark.parametrize("data_dtype", ["float32", "float64", "int32"])
-@pytest.mark.parametrize("coord_dtype", ["float32", "float64", "int16", "int64"])
+@pytest.mark.parametrize("data_dtype", ["float32", "float64", "int32", "uint16"])
+@pytest.mark.parametrize("coord_dtype", ["float32", "float64", "int16", "int64", "uint16", "uint32"])
 @pytest.mark.parametrize("interfaces", [False, True])
 @pytest.mark.parametrize("coord", ["1d", "full"])
 @pytest.mark.parametrize("vertical_dim", [0, 1])
 def test_output_dtype_unchanged(data_dtype, coord_dtype, interfaces, coord, vertical_dim):
-    # the dtype follows the promotion rules of the product of the data and the weights
+    # integer (also unsigned) and bool data and coords are converted to float64 and
+    # the output dtype follows the promotion rules of the product of the data and
+    # the weights
     nlev = 4
     rng = np.random.default_rng(2)
     shape = (nlev, 3) if vertical_dim == 0 else (3, nlev)
@@ -755,6 +766,30 @@ def test_output_dtype_unchanged(data_dtype, coord_dtype, interfaces, coord, vert
     res = vertical_array.vertical_integral_height(data, x, vertical_dim=vertical_dim)
     assert res.dtype == expected.dtype
     np.testing.assert_allclose(res, expected, rtol=1e-5)
+
+
+@pytest.mark.parametrize("data_dtype", ["int32", "uint16"])
+@pytest.mark.parametrize("coord_dtype", ["uint16", "int16", "uint32"])
+@pytest.mark.parametrize("interfaces", [False, True])
+@pytest.mark.parametrize("descending", [False, True])
+def test_integer_inputs_in_float64(data_dtype, coord_dtype, interfaces, descending):
+    # integer data and coordinates are integrated in float64: the interface
+    # differences used to be computed in the raw coordinate dtype, which truncated
+    # signed ints and wrapped around unsigned ones (e.g. 100 - 2100 above)
+    nlev = 4
+    data = np.broadcast_to(np.array([4, 3, 2, 1]).astype(data_dtype)[:, None], (nlev, 3)).copy()
+    n = nlev + 1 if interfaces else nlev
+    x = (np.arange(n) * 1000 + 100).astype(coord_dtype)
+    if descending:
+        x = x[::-1].copy()
+
+    res = vertical_array.vertical_integral_height(data, x)
+
+    assert res.shape == (3,)
+    assert res.dtype == np.float64
+    # interfaces: (4 + 3 + 2 + 1) * 1000; levels: 4 * 500 + 3 * 1000 + 2 * 1000 + 1 * 500
+    expected = 10000.0 if interfaces else 7500.0
+    np.testing.assert_allclose(res, np.full(3, expected), rtol=1e-12, atol=0)
 
 
 def test_out_of_range_vertical_dim():

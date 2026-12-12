@@ -539,3 +539,24 @@ def test_fieldlist_extrapolate_to_pressure_levels_below_surface_scalar_types(kin
     assert len(out) == 1
     _check_pressure_level(out[0])
     np.testing.assert_allclose(np.asarray(out.to_numpy()).ravel(), _extrapolate_ref(kind), rtol=1e-10)
+
+
+def test_fieldlist_pressure_on_hybrid_levels_single_field_is_a_one_field_fieldlist():
+    """A single sp Field is the same input as the FieldList holding only it.
+
+    The high level function relies on it when it routes a Field to this implementation.
+    """
+    from earthkit.data import FieldList
+
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    field = _make_input_fieldlist("sp", np.asarray([DATA_HYBRID_CORE.p_surf]), input_type="field", level_type="hybrid1")
+    kwargs = dict(A=np.asarray(DATA_HYBRID_CORE.A), B=np.asarray(DATA_HYBRID_CORE.B), alpha_top="ifs")
+
+    res = vertical.pressure_on_hybrid_levels(field, **kwargs)
+    ref = vertical.pressure_on_hybrid_levels(FieldList.from_fields([field]), **kwargs)
+
+    assert len(res) == len(ref) > 0
+    np.testing.assert_allclose(np.asarray(res.to_numpy()), np.asarray(ref.to_numpy()), rtol=1e-12)
+    assert res.get("vertical.level_type") == ref.get("vertical.level_type")
+    assert res.get("vertical.level") == ref.get("vertical.level")

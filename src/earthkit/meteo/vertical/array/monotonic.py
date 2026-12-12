@@ -12,16 +12,19 @@ from earthkit.utils.array import array_namespace
 from numpy.typing import ArrayLike
 
 
-def _as_float_coord(xp, x):
-    """Return the coordinate array ``x`` with integer and bool values as float64.
+def _as_float(xp, x):
+    """Return the array ``x`` with integer and bool values as float64.
 
     Interpolation does arithmetic on the coordinates and the targets (differences,
     absolute values, logarithms) and unsigned integer values wrap around in the
     differences. The generic array namespace also computes isclose(a, b) as
     abs(a - b) <= atol + rtol * abs(b), where the subtraction wraps around too, unlike
-    numpy's version which promotes to float. Integer and bool coordinates and targets
-    are converted to float64; every other dtype (float, complex) is kept as it is. The
-    data is never converted, only the coordinates may be.
+    numpy's version which promotes to float. The data is assigned into the output and
+    set to nan where a target cannot be interpolated, which would truncate integer
+    values or raise when assigning nan to them. Therefore integer and bool values are
+    converted to float64 in the data, the coordinates and the targets alike (the same
+    policy as the SLEVE interpolation); every other dtype (float, complex) is kept as
+    it is.
     """
     x = xp.asarray(x)
     if bool(xp.isdtype(x.dtype, ("integral", "bool"))):
@@ -126,16 +129,18 @@ class MonotonicInterpolator:
         xp = array_namespace(data, coord)
         target_coord = xp.atleast_1d(target_coord)
         coord = xp.atleast_1d(coord)
-        data = xp.asarray(data)
 
-        # integer (e.g. unsigned) coordinates and targets would wrap around in the
-        # differences used by _factor() and by the generic implementation of isclose()
-        coord = _as_float_coord(xp, coord)
-        target_coord = _as_float_coord(xp, target_coord)
+        # integer (e.g. unsigned) data, coordinates and targets would wrap around in
+        # the differences used by _factor() and by the generic implementation of
+        # isclose(), integer data would be truncated by the assignments into the
+        # output and could not hold nan: they are all converted to float64
+        data = _as_float(xp, data)
+        coord = _as_float(xp, coord)
+        target_coord = _as_float(xp, target_coord)
         if aux_min_level_coord is not None:
-            aux_min_level_coord = _as_float_coord(xp, aux_min_level_coord)
+            aux_min_level_coord = _as_float(xp, aux_min_level_coord)
         if aux_max_level_coord is not None:
-            aux_max_level_coord = _as_float_coord(xp, aux_max_level_coord)
+            aux_max_level_coord = _as_float(xp, aux_max_level_coord)
 
         # move the vertical axis to the first position for easier processing
         if vertical_dim != 0:
@@ -205,8 +210,9 @@ class MonotonicInterpolator:
                 f"or a 1D array. {data.shape=} {coord.shape=} {coord.ndim}"
             )
 
-        # initialize the output array
-        res = xp.empty((len(target_coord),) + data.shape[1:], dtype=data.dtype)
+        # initialize the output array (the data is float after the conversion above)
+        device = xp.device(data)
+        res = xp.empty((len(target_coord),) + data.shape[1:], dtype=data.dtype, device=device)
 
         if same_shape:
             if self.data_is_scalar:
@@ -251,6 +257,7 @@ class MonotonicInterpolator:
             aux_top = AuxTopLayer(aux_min_level_data, aux_min_level_coord, data[-1], coord[-1], xp)
 
         self.xp = xp
+        self.device = device
         self.data = data
         self.coord = coord
         self.target_coord = target_coord
@@ -288,7 +295,7 @@ class MonotonicInterpolator:
 
             # print(f"tc: {tc} i_top: {i_top}")
             # initialise the output array
-            r = xp.empty(idx_bottom.shape)
+            r = xp.empty(idx_bottom.shape, dtype=res.dtype, device=self.device)
 
             # mask when the target is below the lowest level
             mask_bottom = idx_bottom == 0
@@ -412,7 +419,7 @@ class MonotonicInterpolator:
         # p on a level is a number
         for target_idx, tc in enumerate(self.target_coord):
             # initialise the output array
-            r = xp.empty(self.data.shape[1:])
+            r = xp.empty(self.data.shape[1:], dtype=res.dtype, device=self.device)
             r = xp.atleast_1d(r)
 
             # find the level below the target
