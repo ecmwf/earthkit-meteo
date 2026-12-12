@@ -12,6 +12,7 @@ except ImportError as e:
 
 from .. import array
 from .._units import _HEIGHT_UNITS, _PRESSURE_UNITS, _THETA_UNITS, _to_si
+from ..array.vertical import _check_zs
 from ._wrap import Arg, apply_vertical, check_vertical_dim, levels_arg, profile_arg, single_level_args, temporary_dim
 
 _NOT_MONOTONIC = "target data is not monotonic in the vertical dimension"
@@ -996,8 +997,7 @@ def interpolate_hybrid_to_height_levels(
     check_vertical_dim(data, vertical_dim)
     A, B = _hybrid_coefficients(data, vertical_dim, A, B)
     _check_height(h_type, h_reference)
-    if zs is None and not (h_type == "geopotential" and h_reference == "ground"):
-        raise ValueError('"zs" must be provided unless "h_type" is "geopotential" and "h_reference" is "ground".')
+    _check_zs(zs, h_type, h_reference, hybrid=True)
     _validate(array.interpolate_monotonic, np.array([2.0, 1.0]), [1.5], interpolation)
     _paired_aux(
         aux_bottom_data=aux_bottom_data, aux_bottom_h=aux_bottom_h, aux_top_data=aux_top_data, aux_top_h=aux_top_h
@@ -1120,8 +1120,7 @@ def interpolate_pressure_to_height_levels(
     """
     check_vertical_dim(data, vertical_dim)
     _check_height(h_type, h_reference)
-    if zs is None and h_reference == "ground":
-        raise ValueError('"zs" must be provided when "h_reference" is "ground".')
+    _check_zs(zs, h_type, h_reference, hybrid=False)
     _validate(array.interpolate_monotonic, np.array([2.0, 1.0]), [1.5], interpolation)
     _paired_aux(
         aux_bottom_data=aux_bottom_data, aux_bottom_h=aux_bottom_h, aux_top_data=aux_top_data, aux_top_h=aux_top_h

@@ -788,6 +788,32 @@ def test_xr_pressure_to_height_zs_required():
     assert res.sizes["z"] == 1
 
 
+def test_xr_hybrid_to_height_zs_error_message():
+    """A missing zs that is needed gives the shared error message, as in the array backend."""
+    das, arrays = _hybrid_3d()
+    with pytest.raises(ValueError) as xr_exc:
+        vxr.interpolate_hybrid_to_height_levels(das["t"], [1000.0], das["t"], das["q"], None, das["sp"], A_IFS, B_IFS)
+    with pytest.raises(ValueError) as np_exc:
+        varray.interpolate_hybrid_to_height_levels(
+            arrays["t"], [1000.0], arrays["t"], arrays["q"], None, arrays["sp"], A_IFS, B_IFS
+        )
+    assert (
+        str(xr_exc.value)
+        == str(np_exc.value)
+        == ('"zs" must be provided unless "h_type" is "geopotential" and "h_reference" is "ground".')
+    )
+
+
+def test_xr_pressure_to_height_zs_error_message():
+    """A missing zs that is needed gives the shared error message, as in the array backend."""
+    das, arrays = _pl_3d()
+    with pytest.raises(ValueError) as xr_exc:
+        vxr.interpolate_pressure_to_height_levels(das["t"], [1000.0], das["z"])
+    with pytest.raises(ValueError) as np_exc:
+        varray.interpolate_pressure_to_height_levels(arrays["t"], [1000.0], arrays["z"], None)
+    assert str(xr_exc.value) == str(np_exc.value) == '"zs" must be provided when "h_reference" is "ground".'
+
+
 @pytest.mark.parametrize("kwargs", [{"h_type": "height"}, {"h_reference": "surface"}, {"interpolation": "cubic"}])
 def test_xr_invalid_options(kwargs):
     das, _ = _pl_3d()
