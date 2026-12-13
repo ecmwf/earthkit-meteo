@@ -17,11 +17,13 @@ from numpy.typing import ArrayLike
 
 from earthkit.meteo import constants
 from earthkit.meteo.utils.decorators import fieldlist_ufunc
-from earthkit.meteo.utils.fieldlist import get_hybrid_level_parameters
+from earthkit.meteo.utils.fieldlist import get_hybrid_level_parameters, hybrid_level_parameters_from_fieldlist
 
 from .. import array
 from ..array.vertical import _check_zs
+from .columns import match_fields, split_columns
 from .multicolumn import collect, column_fieldlist, iter_columns
+from .utils import _check_level_type, pressure_levels_from_metadata
 
 __all__ = [
     "geopotential_height_from_geopotential",
@@ -63,9 +65,89 @@ def _hybrid_levels(column) -> list:
     return list(column.fields.get("vertical.level"))
 
 
-def _hybrid_AB(column, A, B):
-    """Return A and B, from the arguments or the metadata of the surface pressure of the column."""
-    return get_hybrid_level_parameters(column.single_fields["sp"], column.fields, A=A, B=B)
+class _HybridABs:
+    """The A and B coefficients of each column of a hybrid FieldList function (private API).
+
+    The coefficients are inferred from the metadata of the inputs, for every column, before
+    the computation loop: the errors of the inference (e.g. "A and B parameters could not be
+    inferred") are then raised before any column is computed, as the other errors of
+    :func:`~earthkit.meteo.vertical.fieldlist.multicolumn.iter_columns`. Inferring them does not
+    read any field value.
+
+    Parameters
+    ----------
+    sp_fields: list
+        One item per column, in the order of the columns: the surface pressure Field of the
+        column, the same Field for every column using it. Ignored when ``A`` or ``B`` is given.
+    A, B:
+        The ``A`` and ``B`` arguments of the function. When at least one is given, no inference
+        is made: they are checked (by the same call as before, raising when only one of them is
+        given) and used for every column.
+    col_fields: list of FieldList | None
+        One item per column: the fields of the column, used as a fallback when the metadata of
+        the surface pressure field does not hold the coefficients. None to use no fallback.
+    """
+
+    def __init__(self, sp_fields, A, B, col_fields=None) -> None:
+        self._shared: tuple | None = None
+        self._per_column: list | None = None
+
+        if A is not None or B is not None:
+            # no inference: check the arguments and use them for every column
+            self._shared = get_hybrid_level_parameters(A=A, B=B)
+            return
+
+        self._per_column = []
+        by_sp: dict[int, tuple] = {}
+        by_pair: dict[tuple, tuple] = {}
+        for i, sp_field in enumerate(sp_fields):
+            AB = by_sp.get(id(sp_field))
+            if AB is not None:
+                # the coefficients of a shared surface pressure field are parsed once
+                self._per_column.append(AB)
+                continue
+            fields = None if col_fields is None else col_fields[i]
+            A_, B_ = hybrid_level_parameters_from_fieldlist(sp_field)
+            if A_ is not None:
+                # the coefficients come from the metadata of the surface pressure field alone:
+                # they are the same for every column using that field. The same checks as in
+                # get_hybrid_level_parameters (e.g. equal lengths of A and B) are made on them,
+                # without re-parsing any metadata: with A and B both given its call reads no
+                # field. A malformed coefficient metadata (e.g. NV=5 with 5 pv values) is then
+                # rejected here, before any computation.
+                AB = get_hybrid_level_parameters(A=A_, B=B_)
+                by_sp[id(sp_field)] = AB
+            else:
+                # they are inferred from the metadata of the surface pressure field and, in
+                # fallback, of the fields of the column, exactly as in the computation loop
+                key = (id(sp_field), id(fields))
+                AB = by_pair.get(key)
+                if AB is None:
+                    args = (sp_field,) if fields is None else (sp_field, fields)
+                    AB = get_hybrid_level_parameters(*args)
+                    by_pair[key] = AB
+            self._per_column.append(AB)
+
+    def __getitem__(self, index: int) -> tuple:
+        """The (A, B) coefficients of the column at ``index``."""
+        if self._per_column is None:
+            return self._shared
+        return self._per_column[index]
+
+
+def _hybrid_ABs_columns(primary, name: str, column_keys, sp, A, B) -> _HybridABs:
+    """The A and B of every column of the profile ``primary``, before the computation loop.
+
+    The inference needs the surface pressure field matched to each column: ``primary`` is split
+    into columns and paired with ``sp``, with metadata only (:func:`iter_columns` has already
+    checked them when it was called, before this function). Nothing is split when ``A`` and
+    ``B`` are given: the coefficients are then the same for every column.
+    """
+    if A is not None or B is not None:
+        return _HybridABs([], A, B)
+    columns = split_columns(primary, name, column_keys)
+    sp_fields = match_fields(columns, sp, "sp", column_keys)
+    return _HybridABs(sp_fields, A, B, [c.fields for c in columns])
 
 
 def _check_aux_pair(first_name: str, first, second_name: str, second) -> None:
@@ -73,6 +155,42 @@ def _check_aux_pair(first_name: str, first, second_name: str, second) -> None:
     if first is not None or second is not None:
         if first is None or second is None:
             raise ValueError(f"Both {first_name} and {second_name} must be provided together.")
+
+
+# the output types of pressure_on_hybrid_levels; "level", the extra output of the array version,
+# is not one: it only holds the levels of the other outputs
+_OUTPUT_TYPES = ("full", "half", "delta", "alpha")
+
+# the message of every invalid "output": what is accepted and what was given
+_OUTPUT_ERROR = (
+    'Invalid "output": {given}. Must be one of "full", "half", "delta" or "alpha", or a non-empty '
+    "list/tuple of distinct ones, in the order the outputs are returned."
+)
+
+
+def _check_output(output) -> list:
+    """Check the ``output`` argument of :func:`pressure_on_hybrid_levels`, before any computation.
+
+    Returns the requested output types as a list. An empty value, a duplicated or unknown name
+    and any value that is not a string or an iterable of strings are all rejected with the same
+    message. The "level" type of the array version keeps its own message: the FieldList version
+    does not return it as an output.
+    """
+    if isinstance(output, str):
+        names = [output]
+    else:
+        try:
+            names = list(output)
+        except TypeError:
+            raise ValueError(_OUTPUT_ERROR.format(given=repr(output))) from None
+
+    if "level" in names:
+        raise ValueError("Output type 'level' is not supported for the fieldlist version of pressure_on_hybrid_levels.")
+
+    allowed = set(_OUTPUT_TYPES)
+    if names and all(isinstance(n, str) for n in names) and len(set(names)) == len(names) and set(names) <= allowed:
+        return names
+    raise ValueError(_OUTPUT_ERROR.format(given=repr(output)))
 
 
 def _check_target(target, name: str):
@@ -401,7 +519,8 @@ def pressure_on_hybrid_levels(
         for details.
     output : {"full", "half", "delta", "alpha"} | list | tuple, default="full"
         Specify which outputs to return. Possible values are "full", "half", "delta" and "alpha".
-        Can be a single string or a list/tuple of strings. Default is "full". The outputs are:
+        Can be a single string or a non-empty list/tuple of distinct strings. Default is "full".
+        The outputs are:
 
         - "full": pressure (Pa) on full-levels
         - "half": pressure (Pa) on half-levels. When ``levels`` is None, returns all the
@@ -434,7 +553,8 @@ def pressure_on_hybrid_levels(
     ------
     ValueError
         If ``sp`` is not a Field or a non-empty FieldList, if A and B are not given and cannot
-        be inferred from the metadata of an ``sp`` field, if ``output`` is not valid or if
+        be inferred from the metadata of an ``sp`` field, if ``output`` is empty or contains
+        duplicated or unknown names or is not a string or a list/tuple of strings or if
         ``column_keys`` contains a vertical key.
 
     See Also
@@ -477,17 +597,7 @@ def pressure_on_hybrid_levels(
 
     """
     _check_fields(sp=sp)
-
-    if isinstance(output, str):
-        output = [
-            output,
-        ]
-    else:
-        output = list(output)
-
-    if "level" in output:
-        raise ValueError("Output type 'level' is not supported for the fieldlist version of pressure_on_hybrid_levels.")
-
+    output = _check_output(output)
     output.append("level")
     output = tuple(output)
 
@@ -501,9 +611,13 @@ def pressure_on_hybrid_levels(
     res_keys = output[:-1]  # all output types except "level"
     results: list[list[FieldList]] = [[] for _ in res_keys]
 
-    # each sp field is a column on its own
-    for col in iter_columns(sp, "sp", column_keys, single_level=True):
-        col_A, col_B = get_hybrid_level_parameters(col.template, A=A, B=B)
+    # each sp field is a column on its own: A and B are inferred for all of them, from their
+    # metadata only, before any column is computed
+    sp_fields = [sp] if isinstance(sp, Field) else list(sp)
+    it = iter_columns(sp, "sp", column_keys, single_level=True)
+    ABs = _HybridABs(sp_fields, A, B)
+    for col in it:
+        col_A, col_B = ABs[col.index]
         res_values = array.pressure_on_hybrid_levels(
             col.data,
             col_A,
@@ -513,7 +627,12 @@ def pressure_on_hybrid_levels(
             output=output,
         )
 
-        assert len(res_values) >= 2
+        # invariant of the array backend: the values of every requested output and the levels
+        if len(res_values) < 2:
+            raise ValueError(
+                "The pressure computation on hybrid levels must return one array for each requested output "
+                f"and the levels: got {len(res_values)} item(s) for the outputs {output[:-1]}."
+            )
 
         res_levels = res_values[-1]
         res_values = res_values[:-1]
@@ -537,10 +656,10 @@ def pressure_on_hybrid_levels(
 
 
 def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
-    t: FieldList,
-    q: FieldList,
-    alpha: FieldList,
-    delta: FieldList,
+    t: FieldList | Field,
+    q: FieldList | Field,
+    alpha: FieldList | Field,
+    delta: FieldList | Field,
     column_keys: list[str] | None = None,
 ) -> FieldList:
     r"""Compute the geopotential thickness between the surface and hybrid full-levels from alpha and delta.
@@ -554,23 +673,23 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
 
     Parameters
     ----------
-    t: FieldList
+    t: FieldList|Field
         Temperature on hybrid full-levels (K). Each column must have a distinct
         set of levels in arbitrary order. Not
         all the levels must be present, but a contiguous level range including the bottom-most
         level must be used. E.g. if the vertical coordinate system has 137 model levels using
         only a subset of levels between e.g. 137-96 is allowed.
-    q: FieldList
+    q: FieldList|Field
         Specific humidity on hybrid full-levels (kg/kg). Must have the same
         columns and levels as ``t``, the level ordering can be different. When it holds a single
         column it is used for every column of ``t``, otherwise each column of ``t`` is paired with
         the column of ``q`` with the same time, ensemble, grid and experiment metadata.
-    alpha: FieldList
+    alpha: FieldList|Field
         Alpha parameter computed using
         :func:`pressure_on_hybrid_levels`. Must have the same columns and
         levels as ``t``, the level ordering can be different. Paired with the columns of ``t``
         like ``q``.
-    delta: FieldList
+    delta: FieldList|Field
         Delta parameter computed using
         :func:`pressure_on_hybrid_levels`. Must have the same columns and
         levels as ``t``, the level ordering can be different. Paired with the columns of ``t``
@@ -592,7 +711,7 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
     Raises
     ------
     ValueError
-        If an input is not a non-empty FieldList, if a column of ``t`` has duplicate levels or more
+        If an input is not a Field or a non-empty FieldList, if a column of ``t`` has duplicate levels or more
         than one level type, if a column of ``t`` has no, or more than one, matching column in
         another input, if the levels of the columns do not match or if ``column_keys`` contains
         a vertical key.
@@ -632,8 +751,8 @@ def relative_geopotential_thickness_on_hybrid_levels_from_alpha_delta(
 
 
 def relative_geopotential_thickness_on_hybrid_levels(
-    t: FieldList,
-    q: FieldList,
+    t: FieldList | Field,
+    q: FieldList | Field,
     sp: FieldList | Field,
     A: ArrayLike | None = None,
     B: ArrayLike | None = None,
@@ -651,13 +770,13 @@ def relative_geopotential_thickness_on_hybrid_levels(
 
     Parameters
     ----------
-    t: FieldList
+    t: FieldList|Field
         Temperature on hybrid full-levels (K). Each column must have a
         distinct set of levels in arbitrary order. Not
         all the levels must be present, but a contiguous level range including the bottom-most
         level must be used. E.g. if the vertical coordinate system has 137 model levels using
         only a subset of levels between e.g. 137-96 is allowed.
-    q: FieldList
+    q: FieldList|Field
         Specific humidity on hybrid full-levels (kg/kg). Must have the same
         columns and levels as ``t``, the level ordering can be different. When it holds a single
         column it is used for every column of ``t``, otherwise each column of ``t`` is paired with
@@ -724,9 +843,12 @@ def relative_geopotential_thickness_on_hybrid_levels(
     """
     _check_fields(q=q, sp=sp)
 
+    it = iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"sp": sp})
+    # A and B are inferred for every column, from their metadata only, before any is computed
+    ABs = _hybrid_ABs_columns(t, "t", column_keys, sp, A, B)
     results = []
-    for col in iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"sp": sp}):
-        col_A, col_B = _hybrid_AB(col, A, B)
+    for col in it:
+        col_A, col_B = ABs[col.index]
         res = array.relative_geopotential_thickness_on_hybrid_levels(
             t=col.data,
             q=col.profiles["q"],
@@ -750,8 +872,8 @@ def relative_geopotential_thickness_on_hybrid_levels(
 
 
 def geopotential_on_hybrid_levels(
-    t: FieldList,
-    q: FieldList,
+    t: FieldList | Field,
+    q: FieldList | Field,
     zs: FieldList | Field,
     sp: FieldList | Field,
     A: ArrayLike | None = None,
@@ -770,13 +892,13 @@ def geopotential_on_hybrid_levels(
 
     Parameters
     ----------
-    t: FieldList
+    t: FieldList|Field
         Temperature on hybrid full-levels (K). Each column must have a
         distinct set of hybrid full-levels in arbitrary order. Not
         all the levels must be present, but a contiguous level range including the bottom-most
         level must be used. E.g. if the vertical coordinate system has 137 model levels using
         only a subset of levels between e.g. 137-96 is allowed.
-    q: FieldList
+    q: FieldList|Field
         Specific humidity on hybrid full-levels (kg/kg). Must have the same
         columns and levels as ``t``, the level ordering can be different. When it holds a single
         column it is used for every column of ``t``, otherwise each column of ``t`` is paired with
@@ -845,9 +967,12 @@ def geopotential_on_hybrid_levels(
     """
     _check_fields(q=q, zs=zs, sp=sp)
 
+    it = iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"zs": zs, "sp": sp})
+    # A and B are inferred for every column, from their metadata only, before any is computed
+    ABs = _hybrid_ABs_columns(t, "t", column_keys, sp, A, B)
     results = []
-    for col in iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"zs": zs, "sp": sp}):
-        col_A, col_B = _hybrid_AB(col, A, B)
+    for col in it:
+        col_A, col_B = ABs[col.index]
         res = array.geopotential_on_hybrid_levels(
             col.data,
             col.profiles["q"],
@@ -872,8 +997,8 @@ def geopotential_on_hybrid_levels(
 
 
 def height_on_hybrid_levels(
-    t: FieldList,
-    q: FieldList,
+    t: FieldList | Field,
+    q: FieldList | Field,
     zs: FieldList | Field | None,
     sp: FieldList | Field,
     A: ArrayLike | None = None,
@@ -894,13 +1019,13 @@ def height_on_hybrid_levels(
 
     Parameters
     ----------
-    t: FieldList
+    t: FieldList|Field
         Temperature on hybrid full-levels (K). Each column must have a
         distinct set of hybrid full-levels in arbitrary order. Not
         all the levels must be present, but a contiguous level range including the bottom-most
         level must be used. E.g. if the vertical coordinate system has 137 model levels using
         only a subset of levels between e.g. 137-96 is allowed.
-    q: FieldList
+    q: FieldList|Field
         Specific humidity on hybrid full-levels (kg/kg). Must have the same
         columns and levels as ``t``, the level ordering can be different. When it holds a single
         column it is used for every column of ``t``, otherwise each column of ``t`` is paired with
@@ -1003,9 +1128,12 @@ def height_on_hybrid_levels(
     _check_fields(optional=("zs",), q=q, zs=zs, sp=sp)
     _check_zs(zs, h_type, h_reference, hybrid=True)
 
+    it = iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"zs": zs, "sp": sp})
+    # A and B are inferred for every column, from their metadata only, before any is computed
+    ABs = _hybrid_ABs_columns(t, "t", column_keys, sp, A, B)
     results = []
-    for col in iter_columns(t, "t", column_keys, profiles={"q": q}, singles={"zs": zs, "sp": sp}):
-        col_A, col_B = _hybrid_AB(col, A, B)
+    for col in it:
+        col_A, col_B = ABs[col.index]
         res = array.height_on_hybrid_levels(
             col.data,
             col.profiles["q"],
@@ -1032,7 +1160,7 @@ def height_on_hybrid_levels(
 
 
 def interpolate_hybrid_to_pressure_levels(
-    data: FieldList,
+    data: FieldList | Field,
     target_p: ArrayLike | FieldList | Field,
     sp: FieldList | Field,
     A: ArrayLike | None = None,
@@ -1056,7 +1184,7 @@ def interpolate_hybrid_to_pressure_levels(
 
     Parameters
     ----------
-    data: FieldList
+    data: FieldList|Field
         Data on hybrid full-levels to be interpolated. Each column must have a distinct
         set of hybrid full-levels in arbitrary order. Not
         all the levels must be present, but a contiguous level range including the bottom-most
@@ -1164,9 +1292,12 @@ def interpolate_hybrid_to_pressure_levels(
     }
 
     targets = _TargetValues()
+    it = iter_columns(data, "data", column_keys, singles={"sp": sp, **aux}, targets={"target_p": target_p})
+    # A and B are inferred for every column, from their metadata only, before any is computed
+    ABs = _hybrid_ABs_columns(data, "data", column_keys, sp, A, B)
     results = []
-    for col in iter_columns(data, "data", column_keys, singles={"sp": sp, **aux}, targets={"target_p": target_p}):
-        col_A, col_B = _hybrid_AB(col, A, B)
+    for col in it:
+        col_A, col_B = ABs[col.index]
         target_values, target_levels = targets.get(col.targets["target_p"])
         res = array.interpolate_hybrid_to_pressure_levels(
             col.data,
@@ -1185,10 +1316,10 @@ def interpolate_hybrid_to_pressure_levels(
 
 
 def interpolate_hybrid_to_height_levels(
-    data: FieldList,
+    data: FieldList | Field,
     target_h: ArrayLike | FieldList | Field,
-    t: FieldList,
-    q: FieldList,
+    t: FieldList | Field,
+    q: FieldList | Field,
     zs: FieldList | Field | None,
     sp: FieldList | Field,
     A: ArrayLike | None = None,
@@ -1214,7 +1345,7 @@ def interpolate_hybrid_to_height_levels(
 
     Parameters
     ----------
-    data: FieldList
+    data: FieldList|Field
         Data to be interpolated. Each column must have a
         distinct set of hybrid full-levels in arbitrary order.
         Not all the levels must be present, but a contiguous level range including the bottom-most
@@ -1232,12 +1363,12 @@ def interpolate_hybrid_to_height_levels(
         column. Otherwise each column of ``data`` is paired with the target fields with the same
         time, ensemble, grid and experiment metadata, which can be any number of fields in any
         order. The type and reference of the height are defined by ``h_type`` and ``h_reference``.
-    t: FieldList
+    t: FieldList|Field
         Temperature on hybrid full-levels (K). Must have the same columns and levels as ``data``,
         the level ordering can be different. When it holds a single column it is used for every
         column of ``data``, otherwise each column of ``data`` is paired with the column of ``t``
         with the same time, ensemble, grid and experiment metadata.
-    q: FieldList
+    q: FieldList|Field
         Specific humidity on hybrid full-levels (kg/kg). Must have the same columns and levels as
         ``data``, the level ordering can be different. Paired with the columns of ``data`` like ``t``.
     zs: FieldList|Field|None
@@ -1358,16 +1489,19 @@ def interpolate_hybrid_to_height_levels(
     }
 
     targets = _TargetValues()
-    results = []
-    for col in iter_columns(
+    it = iter_columns(
         data,
         "data",
         column_keys,
         profiles={"t": t, "q": q},
         singles={"zs": zs, "sp": sp, **aux},
         targets={"target_h": target_h},
-    ):
-        col_A, col_B = _hybrid_AB(col, A, B)
+    )
+    # A and B are inferred for every column, from their metadata only, before any is computed
+    ABs = _hybrid_ABs_columns(data, "data", column_keys, sp, A, B)
+    results = []
+    for col in it:
+        col_A, col_B = ABs[col.index]
         target_values, target_levels = targets.get(col.targets["target_h"])
         res = array.interpolate_hybrid_to_height_levels(
             col.data,
@@ -1391,9 +1525,9 @@ def interpolate_hybrid_to_height_levels(
 
 
 def interpolate_pressure_to_height_levels(
-    data: FieldList,
+    data: FieldList | Field,
     target_h: ArrayLike | FieldList | Field,
-    z: FieldList,
+    z: FieldList | Field,
     zs: FieldList | Field | None = None,
     h_type: Literal["geometric", "geopotential"] = "geometric",
     h_reference: Literal["ground", "sea"] = "ground",
@@ -1415,7 +1549,7 @@ def interpolate_pressure_to_height_levels(
 
     Parameters
     ----------
-    data: FieldList
+    data: FieldList|Field
         Data on pressure levels to be interpolated. Each column must have a
         distinct set of pressure levels in arbitrary order. Each column must have at least
         two fields.
@@ -1428,7 +1562,7 @@ def interpolate_pressure_to_height_levels(
         grid and experiment metadata, are used for every column. Otherwise each column of ``data``
         is paired with the target fields with the same time, ensemble, grid and experiment
         metadata, which can be any number of fields in any order.
-    z: FieldList
+    z: FieldList|Field
         Geopotential (m^2/s^2) on the same pressure levels as ``data``. Must have the same columns
         and levels as ``data``, the level ordering can be different. When it holds a single column
         it is used for every column of ``data``, otherwise each column of ``data`` is paired with
@@ -1555,8 +1689,8 @@ def interpolate_pressure_to_height_levels(
 
 
 def interpolate_monotonic(
-    data: FieldList,
-    coords: ArrayLike | FieldList | None = None,
+    data: FieldList | Field,
+    coords: ArrayLike | FieldList | Field | None = None,
     target_coords: ArrayLike | FieldList | Field | None = None,
     coord_type: str | None = None,
     interpolation: Literal["linear", "log", "nearest"] = "linear",
@@ -1577,10 +1711,10 @@ def interpolate_monotonic(
 
     Parameters
     ----------
-    data: FieldList
+    data: FieldList|Field
         Data to be interpolated. Each column must have a distinct set of levels and at least
         two fields.
-    coords: ArrayLike | FieldList | None
+    coords: ArrayLike | FieldList | Field | None
         Vertical coordinates related to ``data``. A valid value must be
         provided. When it is a FieldList, it must have the same columns and
         levels as ``data``, but the level ordering can be different. When it holds a single
@@ -1659,7 +1793,8 @@ def interpolate_monotonic(
     Raises
     ------
     ValueError
-        If ``coord_type`` is not given, if an input is not valid (``coords`` must be a FieldList,
+        If ``coord_type`` is not given or is not a level type supported in a Field in
+        earthkit.data, if an input is not valid (``coords`` must be a FieldList,
         a Field or a 1D numeric array, the targets must be Fields, FieldLists or 1D numeric
         arrays), if only one of an aux data and coordinate pair is given, if a column of ``data``
         has duplicate levels or more than one level type, if a column of ``data`` has no, or more
@@ -1683,6 +1818,7 @@ def interpolate_monotonic(
 
     if coord_type is None:
         raise ValueError("No coordinate type specified. Please specify coord_type explicitly.")
+    _check_level_type(coord_type, "coord_type")
 
     target_coords = _check_target(target_coords, "target_coords")
 
@@ -1694,6 +1830,14 @@ def interpolate_monotonic(
         coords_fields = coords
     elif coords is not None:
         coords_array = _check_target(coords, "coords")
+        if coords_array.ndim != 1:
+            # _check_target accepts a number: for coords it is not a valid value, the size is
+            # given by the number of levels of the data
+            raise ValueError(
+                'Invalid input for "coords". Must be a Field, a FieldList or a non-empty 1D array-like of '
+                "numeric values, with one value for each level of the data. A single number is not valid. "
+                f"Got {coords!r}."
+            )
 
     aux = {
         "aux_min_level_data": aux_min_level_data,
@@ -1718,7 +1862,7 @@ def interpolate_monotonic(
         if coords_fields is not None:
             coord_values = col.profiles["coords"][::-1]
         elif coords_array is not None:
-            if coords_array.ndim != 1 or len(coords_array) != len(data_values):
+            if len(coords_array) != len(data_values):
                 raise ValueError(
                     "Length of provided coords array does not match the number of fields in the data. "
                     f"{coords_array.size} values provided, but the data has {len(data_values)} fields."
@@ -1726,12 +1870,13 @@ def interpolate_monotonic(
             coord_values = coords_array
         else:
             # the levels of the fields
-            coord_values = col.levels[::-1]
+            coord_values = col.levels
             if np.any(np.isnan(coord_values)):
                 raise ValueError("The vertical levels of the data must be numbers when coords is not given.")
             if col.template.get("vertical.level_type") == "pressure":
-                # hPa in the metadata
-                coord_values = coord_values * 100.0
+                # the levels of the metadata, converted to Pa with the units of every field
+                coord_values = pressure_levels_from_metadata(col.fields)
+            coord_values = coord_values[::-1]
 
         target_values, target_levels = targets.get(col.targets["target_coords"])
         res = array.interpolate_monotonic(

@@ -244,7 +244,8 @@ def test_dims_and_coords():
     t = xr.DataArray(t_values, dims=("level", "lat", "lon"), coords=coords, name="t", attrs={"units": "K"})
     z = xr.DataArray(np.broadcast_to(heights, t.shape), dims=t.dims, coords=coords)
     t_sfc = t.isel(level=0, drop=True) + 1.0
-    z_sfc = xr.full_like(t_sfc, 50.0)
+    # full_like keeps the attributes of t_sfc, which are temperature units: set the height units
+    z_sfc = xr.full_like(t_sfc, 50.0).assign_attrs(units="m")
 
     result = thermo.freezing_level(t, z, t_sfc=t_sfc, z_sfc=z_sfc, vertical_dim="level")
 

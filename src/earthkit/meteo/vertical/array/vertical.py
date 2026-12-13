@@ -594,7 +594,9 @@ def pressure_on_hybrid_levels(
           Both keys are always present, even if no data on full or half levels are returned.
     vertical_dim : int
         Axis corresponding to the vertical coordinate (hybrid levels) in the output arrays.
-        Default is 0 (first axis).
+        Default is 0 (first axis). The output arrays have one more dimension than ``sp``,
+        so this axis must exist in them: when ``sp`` is a scalar the output is 1D and only
+        ``vertical_dim`` 0 and -1 are valid.
 
 
     Returns
@@ -803,7 +805,13 @@ def pressure_on_hybrid_levels(
     def _add_output(out_array):
         if not ascending:
             out_array = xp.flip(out_array, axis=0)
-        if vertical_dim != 0 and out_array.ndim > 1:
+        if vertical_dim != 0:
+            # an axis which does not exist in the result cannot be the vertical one:
+            # this is the case for a 1D result (scalar ``sp``) and any vertical_dim but 0 and -1
+            if not -out_array.ndim <= vertical_dim < out_array.ndim:
+                raise ValueError(
+                    f"vertical_dim={vertical_dim} is out of range for a result with {out_array.ndim} dimension(s)."
+                )
             out_array = xp.moveaxis(out_array, 0, vertical_dim)
         res.append(out_array)
 
@@ -1121,7 +1129,8 @@ def geopotential_on_hybrid_levels(
         Specific humidity on hybrid full-levels (kg/kg). Must have the
         same shape, level range and order as ``t``.
     zs : ArrayLike
-        Surface geopotential (m^2/s^2).
+        Surface geopotential (m^2/s^2). Cannot be None: it is added to the relative
+        geopotential thickness to obtain the geopotential on the hybrid full-levels.
     sp : ArrayLike
         Surface pressure (Pa).
     A : ArrayLike
@@ -1147,6 +1156,11 @@ def geopotential_on_hybrid_levels(
         Geopotential (m^2/s^2) on hybrid full-levels. The axis corresponding to the vertical
         coordinate (hybrid levels) is defined by the ``vertical_dim`` parameter.
 
+    Raises
+    ------
+    ValueError
+        If ``zs`` is None: the surface geopotential is always part of the result.
+
 
     See Also
     --------
@@ -1169,6 +1183,11 @@ def geopotential_on_hybrid_levels(
     - :ref:`/tutorials/vertical/hybrid_levels_array.ipynb`
 
     """
+    if zs is None:
+        raise ValueError(
+            '"zs" must be provided: the geopotential on hybrid levels always includes the surface geopotential.'
+        )
+
     z = relative_geopotential_thickness_on_hybrid_levels(t, q, sp, A, B, vertical_dim=vertical_dim, alpha_top=alpha_top)
     xp = array_namespace(z, zs)
     return z + _surface_on_profile(zs, z.shape, vertical_dim, xp)
@@ -1374,20 +1393,36 @@ def _surface_on_profile(x, profile_shape, vertical_dim, xp):
 
 
 def _hybrid_subset(data, A, B, vertical_dim=0):
-    """Helper function to determine the subset of hybrid levels corresponding to the data levels."""
-    nlev_t = data.shape[vertical_dim]
-    if len(A) != len(B):
-        raise ValueError(f"A and B coefficients must have the same length. Found len(A)={len(A)}, len(B)={len(B)}.")
+    """Helper function to determine the subset of hybrid levels corresponding to the data levels.
+
+    ``A`` and ``B`` must be 1D arrays of the same shape, with one entry per half-level, and
+    ``data`` must not have more levels along ``vertical_dim`` than the number of full-levels
+    defined by the coefficients. Fewer levels are interpreted as the bottom-most ones.
+
+    Raises
+    ------
+    ValueError
+        If the shape of the coefficients or the number of data levels is inconsistent.
+    """
+    for name, c in (("A", A), ("B", B)):
+        if c.ndim != 1:
+            raise ValueError(f'A and B coefficients must be 1D arrays. Found "{name}" with shape {tuple(c.shape)}.')
+    if A.shape != B.shape:
+        raise ValueError(f"A and B coefficients must have the same shape. Found {tuple(A.shape)} and {tuple(B.shape)}.")
+
     nlev = A.shape[0] - 1  # number of model full-levels
-    levels = None
-    if nlev_t != nlev:
-        # select a contiguous subset of levels
-        levels = list(range(nlev - nlev_t + 1, nlev + 1))
-        assert nlev_t == len(levels), (
-            "Inconsistent number of levels between data and A/B coefficients."
-            f" data have {nlev_t} levels, A/B have {nlev} levels."
+    nlev_t = data.shape[vertical_dim]  # number of levels in the data
+    if not 1 <= nlev_t <= nlev:
+        raise ValueError(
+            "Inconsistent number of levels between data and A/B coefficients: "
+            f"data have {nlev_t} levels, A/B define {nlev} full-levels."
         )
-    return levels
+
+    if nlev_t == nlev:
+        return None
+
+    # select a contiguous subset of levels
+    return list(range(nlev - nlev_t + 1, nlev + 1))
 
 
 def interpolate_hybrid_to_pressure_levels(

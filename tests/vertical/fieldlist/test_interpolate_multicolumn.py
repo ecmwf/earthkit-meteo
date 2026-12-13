@@ -41,6 +41,9 @@ KEYS = [(s, m) for s in STEPS for m in MEMBERS]  # the index of a column is the 
 # pressure levels (hPa), the metadata of the fields
 PLEVELS = (850, 700, 500, 300)
 
+# the same pressure levels in Pa, for fields whose level metadata holds the level in Pa
+PLEVELS_PA = tuple(100.0 * level for level in PLEVELS)
+
 # hybrid levels with 4 full-levels (the half-levels 0..4)
 A = np.array([0.0, 2000.0, 4000.0, 1500.0, 0.0])
 B = np.array([0.0, 0.0, 0.2, 0.7, 1.0])
@@ -217,6 +220,49 @@ def _mono(n):
     return [_d_values(n, level) for level in PLEVELS]
 
 
+def _pressure_level_type_in_pa():
+    """The "pressure" level type, with the level in Pa instead of its default hPa.
+
+    earthkit-data resolves the units of the vertical levels of a field with the registered level
+    types when the field is created. It passes a level type built here (with its own units)
+    through, while the level type stays named "pressure".
+    """
+    from earthkit.data.field.component.level_type import LevelType, get_level_type
+
+    registered = get_level_type("pressure")
+    return LevelType(
+        name=registered.name,
+        abbreviation=registered.abbreviation,
+        standard_name=registered.standard_name,
+        long_name=registered.long_name,
+        units="Pa",
+        layer=registered.layer,
+        positive=registered.positive,
+    )
+
+
+def _d_pa():
+    """The ``_d()`` profiles with the pressure levels in Pa in the field metadata."""
+    return _profile_fl(
+        "d", lambda n, level: _d_values(n, level / 100.0), _pressure_level_type_in_pa(), PLEVELS_PA, units="K"
+    )
+
+
+def _check_pressure_levels(out, units, levels_pa):
+    """Check the pressure level metadata of the output fields.
+
+    Every field must store its level in ``units`` and that level must be the pressure
+    ``levels_pa`` (Pa) of the corresponding output level.
+    """
+    from earthkit.utils.units import Units
+
+    assert len(out) == len(levels_pa)
+    for f, level_pa in zip(out, levels_pa):
+        assert f.get("vertical.level_type") == "pressure", f"level {f.get('vertical.level')}"
+        assert Units.from_any(f.get("vertical.units")) == Units.from_any(units), f"level {level_pa}"
+        assert f.vertical.level(units="Pa") == pytest.approx(level_pa, rel=1e-12), f"level {level_pa}"
+
+
 def test_interpolate_monotonic_coords_from_the_levels_multicolumn():
     import earthkit.meteo.vertical.fieldlist as vertical
 
@@ -230,6 +276,93 @@ def test_interpolate_monotonic_coords_from_the_levels_multicolumn():
     # outside the pressure range
     assert np.isnan(out[2].to_numpy()).all() and np.isnan(out[3].to_numpy()).all()
     assert not np.isnan(out[0].to_numpy()).any()
+
+
+def test_interpolate_monotonic_coords_from_the_pressure_levels_in_pa():
+    from earthkit.utils.units import Units
+
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    # coords=None and fields whose level metadata holds the level in Pa: the pressure is
+    # converted to Pa with the units of the fields, not assumed to be hPa
+    targets = [60000.0, 40000.0, 100000.0, 20000.0]
+    d_pa = _d_pa()
+    for f in d_pa:
+        assert f.get("vertical.level_type") == "pressure"
+        assert Units.from_any(f.get("vertical.units")) == Units.from_any("Pa")
+
+    out_pa = vertical.interpolate_monotonic(d_pa, None, targets, coord_type="pressure")
+    out_hpa = vertical.interpolate_monotonic(_d(), None, targets, coord_type="pressure")
+
+    # the same physical result as for the fields with levels in hPa
+    assert len(out_pa) == len(out_hpa)
+    for f, g in zip(out_pa, out_hpa):
+        assert f.get("time.step") == g.get("time.step")
+        assert int(f.get("ensemble.member")) == int(g.get("ensemble.member"))
+        np.testing.assert_array_equal(f.to_numpy(), g.to_numpy())
+
+    # the output levels are the ones of the hPa case: the level type of the output fields
+    # (the registered "pressure" one) stores the level in hPa
+    coords = [level * 100.0 for level in PLEVELS]
+    expected = _columns(lambda n: [(t / 100.0, v) for t, v in zip(targets, _ref_interp(coords, _mono(n), targets))])
+    _check(out_pa, expected, "d", "K", "pressure")
+    _check_pressure_levels(out_pa, "hPa", list(targets) * len(KEYS))
+
+
+def test_interpolate_monotonic_coords_from_the_levels_written_in_pa(monkeypatch):
+    from earthkit.data.field.component import level_type as ekd_level_type
+
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    targets = [60000.0, 40000.0, 100000.0, 20000.0]
+    out_hpa = vertical.interpolate_monotonic(_d(), None, targets, coord_type="pressure")
+
+    # a level type storing pressure levels in Pa: the fields created from now on keep their
+    # level in Pa and so does the metadata of the output fields
+    monkeypatch.setitem(ekd_level_type._LEVEL_TYPES, "pressure", _pressure_level_type_in_pa())
+    d_pa = _profile_fl("d", lambda n, level: _d_values(n, level / 100.0), "pressure", PLEVELS_PA, units="K")
+
+    out = vertical.interpolate_monotonic(d_pa, None, targets, coord_type="pressure")
+
+    # the same physical result: the same coordinates converted to Pa and the same targets
+    assert len(out) == len(out_hpa)
+    for f, g in zip(out, out_hpa):
+        assert f.get("time.step") == g.get("time.step")
+        assert int(f.get("ensemble.member")) == int(g.get("ensemble.member"))
+        np.testing.assert_array_equal(f.to_numpy(), g.to_numpy())
+
+    # the output levels hold the targets in Pa, with the units of the level type
+    def levels(n):
+        coords = [level * 100.0 for level in PLEVELS]
+        return list(zip(targets, _ref_interp(coords, _mono(n), targets)))
+
+    _check(out, _columns(levels), "d", "K", "pressure")
+    _check_pressure_levels(out, "Pa", list(targets) * len(KEYS))
+
+
+def test_interpolate_to_pressure_levels_p_from_the_pressure_levels_in_pa():
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    # p=None and fields whose level metadata holds the level in Pa: the pressure is converted
+    # to Pa with the units of the fields, not assumed to be hPa (as in interpolate_monotonic,
+    # the two read the same metadata the same way)
+    targets = [60000.0, 40000.0]
+    out_pa = vertical.interpolate_to_pressure_levels(_d_pa(), None, targets)
+    out_hpa = vertical.interpolate_to_pressure_levels(_d(), None, targets)
+
+    # the same physical result as for the fields with levels in hPa
+    assert len(out_pa) == len(out_hpa) == 2 * len(KEYS)
+    for f, g in zip(out_pa, out_hpa):
+        assert f.get("time.step") == g.get("time.step")
+        assert int(f.get("ensemble.member")) == int(g.get("ensemble.member"))
+        np.testing.assert_array_equal(f.to_numpy(), g.to_numpy())
+
+    # the output levels are sorted by pressure and stored in hPa
+    st = sorted(targets)
+    coords = [level * 100.0 for level in PLEVELS]
+    expected = _columns(lambda n: [(t / 100.0, v) for t, v in zip(st, _ref_interp(coords, _mono(n), st))])
+    _check(out_pa, expected, "d", "K", "pressure")
+    _check_pressure_levels(out_pa, "hPa", st * len(KEYS))
 
 
 def test_interpolate_monotonic_coords_fieldlist_multicolumn():

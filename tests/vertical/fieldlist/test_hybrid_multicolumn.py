@@ -233,7 +233,7 @@ PRESSURE_CASES = [
     (["full"], None, {"full": FULL}),
     (["full", "half", "delta", "alpha"], None, {"full": FULL, "half": HALF, "delta": FULL, "alpha": FULL}),
     (("alpha", "full"), None, {"alpha": FULL, "full": FULL}),
-    (["half", "alpha", "half"], None, {"half": HALF, "alpha": FULL, "half#2": HALF}),
+    (["half", "alpha"], None, {"half": HALF, "alpha": FULL}),
     ("full", [2, 3, 4], {"full": [2, 3, 4]}),
     (["half", "delta"], [3, 4], {"half": [2, 3, 4], "delta": [3, 4]}),
     ("half", [0, 1, 2], {"half": [0, 1, 2]}),
@@ -670,6 +670,167 @@ def test_ab_from_the_metadata_of_a_grib_sp_for_several_columns():
     ref = vertical.pressure_on_hybrid_levels(sp, levels=[136, 137], output="full")
     for i in range(4):
         np.testing.assert_array_equal(out[i].to_numpy(), ref[i % 2].to_numpy())
+
+
+# --------------------------------------------------------------------------------------
+# A and B are inferred for every column, before any column is computed
+# --------------------------------------------------------------------------------------
+
+# the six hybrid functions which can infer A and B: the call without A and B, the array function
+# computing one column and the (step, member) keys of the columns, in the order they are computed
+HYBRID_AB_FUNCTIONS = {
+    "pressure": (
+        lambda v, t, q, zs, sp, **kw: v.pressure_on_hybrid_levels(sp, **kw),
+        "pressure_on_hybrid_levels",
+        lambda: list(reversed(_perm())),
+    ),
+    "thickness": (
+        lambda v, t, q, zs, sp, **kw: v.relative_geopotential_thickness_on_hybrid_levels(t, q, sp, **kw),
+        "relative_geopotential_thickness_on_hybrid_levels",
+        _perm,
+    ),
+    "geopotential": (
+        lambda v, t, q, zs, sp, **kw: v.geopotential_on_hybrid_levels(t, q, zs, sp, **kw),
+        "geopotential_on_hybrid_levels",
+        _perm,
+    ),
+    "height": (
+        lambda v, t, q, zs, sp, **kw: v.height_on_hybrid_levels(t, q, zs, sp, **kw),
+        "height_on_hybrid_levels",
+        _perm,
+    ),
+    "interpolate_p": (
+        lambda v, t, q, zs, sp, **kw: v.interpolate_hybrid_to_pressure_levels(t, [30000.0], sp, **kw),
+        "interpolate_hybrid_to_pressure_levels",
+        _perm,
+    ),
+    "interpolate_h": (
+        lambda v, t, q, zs, sp, **kw: v.interpolate_hybrid_to_height_levels(t, [500.0], t, q, zs, sp, **kw),
+        "interpolate_hybrid_to_height_levels",
+        _perm,
+    ),
+}
+
+
+@pytest.mark.parametrize("function", HYBRID_AB_FUNCTIONS)
+def test_ab_inferred_before_any_computation(monkeypatch, function):
+    # the last column has a surface pressure field whose A and B cannot be inferred (no usable
+    # NV/pv metadata): the error is raised when the coefficients of every column have been
+    # inferred, and before any column is computed
+    call, array_function, columns = HYBRID_AB_FUNCTIONS[function]
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    module = import_module("earthkit.meteo.vertical.fieldlist.vertical")
+    order = columns()
+    bad = order[-1]
+    ok_AB = (A, B)
+
+    inferred = []
+
+    def fake_AB(*args, A=None, B=None):
+        # the test fields hold no coefficients: the inference of a column whose surface pressure
+        # field does not provide them is made here, and fails for the last column
+        sp = args[0]
+        key = (sp.get("time.step"), int(sp.get("ensemble.member")))
+        if key == bad:
+            raise ValueError("A and B parameters could not be inferred from the input fields.")
+        inferred.append(key)
+        return ok_AB
+
+    computed = []
+    real_array_function = getattr(module.array, array_function)
+
+    def spy(*args, **kwargs):
+        computed.append(args)
+        return real_array_function(*args, **kwargs)
+
+    monkeypatch.setattr(module, "get_hybrid_level_parameters", fake_AB)
+    monkeypatch.setattr(module.array, array_function, spy)
+
+    with pytest.raises(ValueError, match="could not be inferred"):
+        call(vertical, _t(), _q(), _zs(), _sp())
+
+    # the inference was made for every column, in the order of the columns, and no column was
+    # computed before the error of the last one
+    assert inferred == order[:-1]
+    assert computed == []
+
+
+def test_ab_metadata_parsed_once_per_source(monkeypatch):
+    # the coefficients of a surface pressure field shared by several columns are parsed once
+    import earthkit.data as ekd
+
+    import earthkit.meteo.vertical.fieldlist as vertical
+    from earthkit.meteo.utils import testing
+
+    module = import_module("earthkit.meteo.vertical.fieldlist.vertical")
+
+    ds = ekd.from_source("file", testing.get_test_data("tq_ml137.grib2", "test-data")).to_fieldlist()
+    sp = ds.sel({"parameter.variable": "lnsp", "vertical.level": 1})[0]
+    sp = sp.set(values=np.exp(sp.values))
+
+    parsed = []
+    real = module.hybrid_level_parameters_from_fieldlist
+
+    def spy(*args):
+        parsed.append(args)
+        return real(*args)
+
+    monkeypatch.setattr(module, "hybrid_level_parameters_from_fieldlist", spy)
+
+    # two columns sharing the same surface pressure field
+    out = vertical.pressure_on_hybrid_levels(_fl([sp, sp]), levels=[136, 137], output="full")
+    assert len(out) == 4
+    # the NV/pv metadata of the field is parsed once, not once per column
+    assert len(parsed) == 1
+
+    ref = vertical.pressure_on_hybrid_levels(sp, levels=[136, 137], output="full")
+    for i in range(4):
+        np.testing.assert_array_equal(out[i].to_numpy(), ref[i % 2].to_numpy())
+
+
+@pytest.mark.parametrize("levels", [None, [1]])
+def test_ab_malformed_metadata_before_any_computation(monkeypatch, levels):
+    # the A and B inferred from the metadata of a surface pressure field go through the same
+    # checks as in get_hybrid_level_parameters: the last column, whose NV/pv metadata gives
+    # coefficients of unequal lengths (NV=5 with 5 pv values), fails BEFORE any column is
+    # computed, also when the requested levels would not show the malformed coefficients
+    module = import_module("earthkit.meteo.vertical.fieldlist.vertical")
+    import earthkit.meteo.vertical.fieldlist as vertical
+
+    order = list(reversed(_perm()))  # the columns of pressure_on_hybrid_levels, in order
+    bad = order[-1]
+    # the coefficients of a field with NV=5 and 5 pv values, sliced as the metadata parser does
+    pv = [0.0, 100.0, 1.0, 0.5, 1.0]
+    malformed = (np.array(pv[:2]), np.array(pv[2:]))
+
+    parsed = []
+
+    def fake_from(*args):
+        # the metadata parser, run on the surface pressure field of a column: the last column
+        # behaves like a field with malformed coefficients (A and B of different lengths)
+        sp = args[0]
+        key = (sp.get("time.step"), int(sp.get("ensemble.member")))
+        parsed.append(key)
+        return malformed if key == bad else (A, B)
+
+    computed = []
+    real = module.array.pressure_on_hybrid_levels
+
+    def spy(*args, **kwargs):
+        computed.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, "hybrid_level_parameters_from_fieldlist", fake_from)
+    monkeypatch.setattr(module.array, "pressure_on_hybrid_levels", spy)
+
+    with pytest.raises(ValueError, match="A and B must have the same length"):
+        vertical.pressure_on_hybrid_levels(_sp(), levels=levels)
+
+    # the coefficients of every column were checked, in the order of the columns, and no
+    # column was computed before the error of the malformed one
+    assert parsed == order
+    assert computed == []
 
 
 # --------------------------------------------------------------------------------------

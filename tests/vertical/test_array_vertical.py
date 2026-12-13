@@ -399,3 +399,163 @@ def test_array_zs_none_unknown_h_reference_error_comes_first():
     t, q, zs, sp, A, B = _hybrid_inputs(2, None)
     with pytest.raises(ValueError, match="h_reference"):
         vertical_array.height_on_hybrid_levels(t, q, None, sp, A, B, h_reference="bogus")
+
+
+# --- zs is always required by geopotential_on_hybrid_levels ---
+
+
+ZS_REQUIRED_GEOPOTENTIAL = '"zs" must be provided'
+
+
+def _geopotential_calls():
+    """geopotential_on_hybrid_levels on 1D, 2D and partial profiles, taking zs as its third argument."""
+    t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+    calls = [
+        lambda z_: vertical_array.geopotential_on_hybrid_levels(t[:, 0], q[:, 0], z_, np.float64(sp[0]), A, B),
+        lambda z_: vertical_array.geopotential_on_hybrid_levels(_move(t, 1), _move(q, 1), z_, sp, A, B, vertical_dim=1),
+        lambda z_: vertical_array.geopotential_on_hybrid_levels(t[-50:], q[-50:], z_, sp, A, B),
+    ]
+    zses = [zs[0], zs, zs]
+    shapes = [t[:, 0].shape, _move(t, 1).shape, t[-50:].shape]
+    return calls, zses, shapes
+
+
+@pytest.mark.parametrize("profile", [0, 1, 2])
+def test_array_geopotential_on_hybrid_levels_zs_none(profile):
+    # the surface geopotential is part of the result: zs=None is a clear ValueError, not a TypeError
+    calls, zses, shapes = _geopotential_calls()
+    call, zs = calls[profile], zses[profile]
+
+    assert call(zs).shape == shapes[profile]
+    with pytest.raises(ValueError, match=ZS_REQUIRED_GEOPOTENTIAL):
+        call(None)
+
+
+def test_array_geopotential_on_hybrid_levels_zs_none_zerod_zs():
+    # a zero-dimensional zs is a value, not a missing one: it is used as such
+    t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+    np.testing.assert_allclose(
+        vertical_array.geopotential_on_hybrid_levels(t, q, 0.0, sp, A, B),
+        vertical_array.relative_geopotential_thickness_on_hybrid_levels(t, q, sp, A, B),
+        rtol=1e-12,
+        atol=0,
+    )
+
+
+# --- vertical_dim of pressure_on_hybrid_levels: the axis must exist in the result ---
+
+OUT_OF_RANGE = "is out of range for a result with"
+
+
+@pytest.mark.parametrize("vertical_dim", [1, 2, -2, 137])
+@pytest.mark.parametrize("output", ["full", "half", ("alpha", "delta"), ("full", "half", "alpha", "delta", "level")])
+def test_array_pressure_on_hybrid_levels_vertical_dim_out_of_range_1d_result(output, vertical_dim):
+    # a scalar sp gives a 1D result: no other axis can hold the vertical coordinate
+    A, B = np.array(_CORE_A), np.array(_CORE_B)
+    sp = np.float64(_CORE_SP[0])
+    with pytest.raises(ValueError, match=OUT_OF_RANGE):
+        vertical_array.pressure_on_hybrid_levels(sp, A, B, output=output, vertical_dim=vertical_dim)
+
+
+@pytest.mark.parametrize("vertical_dim", [0, -1])
+def test_array_pressure_on_hybrid_levels_vertical_dim_1d_result(vertical_dim):
+    # the valid values give the same 1D result
+    A, B = np.array(_CORE_A), np.array(_CORE_B)
+    sp = np.float64(_CORE_SP[0])
+    ref = vertical_array.pressure_on_hybrid_levels(sp, A, B, vertical_dim=0)
+    assert ref.ndim == 1
+    r = vertical_array.pressure_on_hybrid_levels(sp, A, B, vertical_dim=vertical_dim)
+    assert r.shape == ref.shape
+    np.testing.assert_allclose(r, ref, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("vertical_dim", [2, -3])
+def test_array_pressure_on_hybrid_levels_vertical_dim_out_of_range_2d_result(vertical_dim):
+    # a 1D sp gives a 2D result: only the axes it has can hold the vertical coordinate
+    A, B = np.array(_CORE_A), np.array(_CORE_B)
+    sp = np.array([_CORE_SP[0]])
+    with pytest.raises(ValueError, match=OUT_OF_RANGE):
+        vertical_array.pressure_on_hybrid_levels(sp, A, B, vertical_dim=vertical_dim)
+
+
+@pytest.mark.parametrize("vertical_dim", [1, -1])
+def test_array_pressure_on_hybrid_levels_vertical_dim_2d_result(vertical_dim):
+    # the vertical axis is moved, not dropped
+    A, B = np.array(_CORE_A), np.array(_CORE_B)
+    sp = np.array([_CORE_SP[0]])
+    ref = vertical_array.pressure_on_hybrid_levels(sp, A, B, vertical_dim=0)
+    r = vertical_array.pressure_on_hybrid_levels(sp, A, B, vertical_dim=vertical_dim)
+    assert r.shape == ref.shape[::-1]
+    np.testing.assert_allclose(r, np.moveaxis(ref, 0, vertical_dim), rtol=0, atol=0)
+
+
+def test_array_pressure_on_hybrid_levels_vertical_dim_1d_result_with_levels():
+    # the same rule for a request for a subset of levels
+    A, B = np.array(_CORE_A), np.array(_CORE_B)
+    sp = np.float64(_CORE_SP[0])
+    with pytest.raises(ValueError, match=OUT_OF_RANGE):
+        vertical_array.pressure_on_hybrid_levels(sp, A, B, levels=[137], output="half", vertical_dim=1)
+
+
+# --- _hybrid_subset: the level definition of the data must match the coefficients ---
+
+
+def _subset_calls(t, q, sp, A, B):
+    """The entry points which determine the hybrid level subset from the data shape."""
+    return [
+        lambda: vertical_array.relative_geopotential_thickness_on_hybrid_levels(t, q, sp, A, B),
+        lambda: vertical_array.interpolate_hybrid_to_pressure_levels(t, [50000.0], sp, A, B),
+    ]
+
+
+@pytest.mark.parametrize("case", ["stacked", "column", "scalar"])
+def test_array_hybrid_subset_coefficients_not_1d(case):
+    t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+    if case == "stacked":
+        A = B = np.stack([A, A], axis=1)
+    elif case == "column":
+        A = B = A.reshape(-1, 1)
+    else:
+        A = B = np.array(1.0)
+    assert A.ndim != 1
+    for call in _subset_calls(t, q, sp, A, B):
+        with pytest.raises(ValueError, match="must be 1D arrays") as info:
+            call()
+        # a shape problem is not reported as a level numbering one
+        assert "numbering" not in str(info.value)
+
+
+@pytest.mark.parametrize("other", ["shorter", "column"])
+def test_array_hybrid_subset_coefficients_mismatched_shape(other):
+    t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+    # "column" has the same len() as A but a different shape
+    B = B[:-1] if other == "shorter" else B.reshape(-1, 1)
+    for call in _subset_calls(t, q, sp, A, B):
+        match = "same shape" if other == "shorter" else "must be 1D arrays"
+        with pytest.raises(ValueError, match=match):
+            call()
+
+
+@pytest.mark.parametrize("nlev_data,nlev_coeff", [(137, 60), (137, 1), (0, 138)])
+def test_array_hybrid_subset_inconsistent_number_of_levels(nlev_data, nlev_coeff):
+    t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+    t = t[:nlev_data]
+    q = q[:nlev_data]
+    A = A[:nlev_coeff]
+    B = B[:nlev_coeff]
+    for call in _subset_calls(t, q, sp, A, B):
+        with pytest.raises(ValueError, match="Inconsistent number of levels") as info:
+            call()
+        # a shape problem is not reported as a level numbering one
+        assert "numbering" not in str(info.value)
+        assert "contiguous" not in str(info.value)
+
+
+def test_array_hybrid_subset_bottom_levels():
+    # fewer levels than the coefficients define are the bottom-most ones
+    t, q, zs, sp, A, B = _hybrid_inputs(2, None)
+    part = slice(-50, None)
+    full = vertical_array.geopotential_on_hybrid_levels(t, q, zs, sp, A, B)
+    sub = vertical_array.geopotential_on_hybrid_levels(t[part], q[part], zs, sp, A, B)
+    assert sub.shape == t[part].shape
+    np.testing.assert_allclose(sub, full[part], rtol=1e-12, atol=0)

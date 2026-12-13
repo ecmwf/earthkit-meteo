@@ -441,3 +441,46 @@ def test_iter_columns_column_keys():
     # the partners have no parameter key: they are reused
     assert all(c.profiles["w"][0, 0, 0] == 900.0 for c in cols)
     assert all(c.singles["sp"][0, 0] == 9.0 for c in cols)
+
+
+# --------------------------------------------------------------------------------------
+# the values are read column by column
+# --------------------------------------------------------------------------------------
+
+
+def test_iter_columns_profiles_are_read_lazily(monkeypatch):
+    import weakref
+
+    from earthkit.meteo.vertical.fieldlist import columns as columns_mod
+    from earthkit.meteo.vertical.fieldlist.multicolumn import iter_columns
+
+    reads = []  # the columns whose profile partner was converted to numpy, in order of read
+    refs = []  # weak references to the arrays that were read
+    peak = [0]  # maximum number of partner arrays alive at once
+
+    class CountingValues(columns_mod._Values):
+        def get(self, i):
+            item = self.items[i]
+            fresh = self._last is None or self._last[0] is not item
+            v = super().get(i)
+            if fresh:
+                reads.append(i)
+                refs.append(weakref.ref(v))
+            peak[0] = max(peak[0], sum(1 for r in refs if r() is not None))
+            return v
+
+    monkeypatch.setattr(columns_mod, "_Values", CountingValues)
+
+    # 6 data columns, each with its own q column of the same levels
+    it = iter_columns(_shuffled_t(), "t", profiles={"q": _shuffled_t("q", 2.0)})
+    # the split and the match of all the inputs are made and checked before any value is read
+    assert reads == []
+
+    for c in it:
+        assert c.profiles["q"].shape == (3,) + SHAPE
+
+    # every partner is read once, when its column is processed, and the arrays do not
+    # accumulate: at most the previous column and the one being read are alive at once
+    assert reads == list(range(6))
+    assert peak[0] <= 2
+    assert refs[-1]() is not None
