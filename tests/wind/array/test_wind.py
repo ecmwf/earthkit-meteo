@@ -131,7 +131,7 @@ def test_wind_direction(u, v, v_ref, kwargs, xp, device):
                 np.nan,
                 np.nan,
             ],
-            [180.0, 225, 270, 315, 0, 45, 90, 135, 270, np.nan, np.nan, np.nan],
+            [180.0, 225, 270, 315, 0, 45, 90, 135, np.nan, np.nan, np.nan, np.nan],
         )
     ],
 )
