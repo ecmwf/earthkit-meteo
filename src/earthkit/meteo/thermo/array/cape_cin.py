@@ -10,10 +10,20 @@
 import dataclasses as dc
 
 import numpy as np
-from scipy import interpolate
 
 from earthkit.meteo import thermo
 from earthkit.meteo.constants import constants
+
+
+def _import_scipy_or_prompt_install():
+    try:
+        import scipy
+    except ImportError as e:
+        raise RuntimeError(
+            "The 'earthkit-meteo[cape]' extra is required for CAPE and CIN computations. "
+            "Please install it using 'pip install earthkit-meteo[cape]'"
+        ) from e
+    return scipy
 
 
 @dc.dataclass(frozen=True)
@@ -316,6 +326,7 @@ class _CapeCinComp:
         return _moist_ascent_lookup_table(ept_method=self.ept_method)
 
     def _lift_parcel(self, p_start, t_start, q_start, p, t, q, zh_agl):
+        scipy = _import_scipy_or_prompt_install()
         p_shape = p.shape
         t_parcel = np.zeros(p_shape) * np.nan
         q_parcel = np.zeros(p_shape) * np.nan
@@ -363,7 +374,7 @@ class _CapeCinComp:
             lookup_table["pressure"],
         )
         # t_interp = interpolate.RectBivariateSpline(p_range, theta_ep_range, t_moist_adiabat)
-        t_interp = interpolate.RegularGridInterpolator(
+        t_interp = scipy.interpolate.RegularGridInterpolator(
             (theta_ep_range, p_range), t_moist_adiabat.T, method="linear", bounds_error=False, fill_value=np.nan
         )
         t_parcel = t_interp(points)[:, None].reshape((p_shape))
