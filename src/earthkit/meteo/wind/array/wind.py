@@ -45,13 +45,13 @@ def _direction_meteo(u: ArrayLike, v: ArrayLike) -> ArrayLike:
     u = xp.asarray(u)
     v = xp.asarray(v)
 
-    minus_pi2 = -xp.pi / 2.0
     d = xp.atan2(v, u)
     d = xp.asarray(d)
+    d[(u == 0) & (v == 0)] = xp.nan
+    minus_pi2 = -xp.pi / 2.0
     m = d <= minus_pi2
     d[m] = (minus_pi2 - d[m]) * constants.degree
-    m = ~m
-    d[m] = (1.5 * xp.pi - d[m]) * constants.degree
+    d[~m] = (1.5 * xp.pi - d[~m]) * constants.degree
     return d
 
 
@@ -60,8 +60,9 @@ def _direction_polar(u: ArrayLike, v: ArrayLike, to_positive: bool) -> ArrayLike
     u = xp.asarray(u)
     v = xp.asarray(v)
     d = xp.atan2(v, u) * constants.degree
+    d = xp.asarray(d)
+    d[(u == 0) & (v == 0)] = xp.nan
     if to_positive:
-        d = xp.asarray(d)
         m = d < 0
         d[m] = 360.0 + d[m]
     return d
