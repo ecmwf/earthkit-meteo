@@ -71,7 +71,7 @@ def iter_quantiles(
 
         elif method == "sort":
             m = arr.shape[dim]
-            f = (m - 1) * q
+            f = (m - 1) * float(q)
             j = int(f)
             x = f - j
             quantile = xp.take(arr, xp.asarray(j, device=device), axis=dim) * (1 - x)
