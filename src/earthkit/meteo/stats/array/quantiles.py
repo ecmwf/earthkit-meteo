@@ -60,7 +60,6 @@ def iter_quantiles(
         return
 
     if method == "sort":
-        arr = xp.asarray(arr)
         arr = xp.sort(arr, axis=dim)
         missing = xp.any(xp.isnan(arr), axis=dim)
 
@@ -74,8 +73,10 @@ def iter_quantiles(
             f = (m - 1) * float(q)
             j = int(f)
             x = f - j
-            quantile = xp.take(arr, xp.asarray(j, device=device), axis=dim) * (1 - x)
-            tmp = xp.take(arr, xp.asarray(min(j + 1, m - 1), device=device), axis=dim) * x
-            quantile += tmp
+            lo = xp.take(arr, xp.asarray(j, device=device), axis=dim)
+            hi = xp.take(arr, xp.asarray(min(j + 1, m - 1), device=device), axis=dim)
+            w_lo = xp.asarray(1 - x, dtype=arr.dtype, device=device)
+            w_hi = xp.asarray(x, dtype=arr.dtype, device=device)
+            quantile = lo * w_lo + hi * w_hi
             quantile = xp.where(missing, xp.nan, quantile)
             yield quantile

@@ -132,3 +132,48 @@ def test_quantiles_dim_argument(xp, device):
     got = xp.asarray([q for q in stats.iter_quantiles(arr, which=[0.5], dim=1, method="numpy")])[0]
     ref = xp.asarray([2.0, 4.0], device=device)
     assert xp.allclose(got, ref)
+
+
+@pytest.mark.parametrize(
+    "arr,expected",
+    [
+        (
+            np.array(
+                [
+                    0.1052613555,
+                    0.9971272030,
+                    0.0965764379,
+                    0.8885534671,
+                    0.0449239621,
+                    0.1592224605,
+                    0.8760257570,
+                    0.2803770533,
+                    0.1423455547,
+                    0.9669903821,
+                    0.2018830164,
+                ],
+                dtype=np.float32,
+            ),
+            np.array([0.1005010679, 0.1448041797], dtype=np.float32),
+        ),
+        (
+            np.array(
+                [
+                    [0.1052613555, 0.9971272030, 0.0965764379, 0.8885534671, 0.0449239621, 0.1592224605],
+                    [0.8760257570, 0.2803770533, 0.1423455547, 0.9669903821, 0.2018830164, 0.7993060705],
+                ],
+                dtype=np.float32,
+            ),
+            np.array(
+                [
+                    [0.2171678841, 0.3844413161, 0.1032216102, 0.8999416232, 0.0677126870, 0.2521555424],
+                    [0.3477191925, 0.5058436990, 0.1109739318, 0.9132272005, 0.0942982584, 0.3605723083],
+                ],
+                dtype=np.float32,
+            ),
+        ),
+    ],
+)
+def test_quantiles_float32_sort(arr, expected):
+    result = np.asarray([q for q in stats.iter_quantiles(arr, which=[0.145189, 0.314568], method="sort")])
+    np.testing.assert_array_equal(result, expected)
