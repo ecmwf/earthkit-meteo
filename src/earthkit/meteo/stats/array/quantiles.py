@@ -74,8 +74,10 @@ def iter_quantiles(
             f = (m - 1) * q
             j = int(f)
             x = f - j
-            quantile = xp.take(arr, xp.asarray(j, device=device), axis=dim) * (1 - x)
-            tmp = xp.take(arr, xp.asarray(min(j + 1, m - 1), device=device), axis=dim) * x
+            idx0 = xp.asarray([j], device=device)
+            idx1 = xp.asarray([min(j + 1, m - 1)], device=device)
+            quantile = xp.squeeze(xp.take(arr, idx0, axis=dim), axis=dim) * (1 - x)
+            tmp = xp.squeeze(xp.take(arr, idx1, axis=dim), axis=dim) * x
             quantile += tmp
             quantile = xp.where(missing, xp.nan, quantile)
             yield quantile

@@ -651,8 +651,8 @@ def test_windrose_wrap_around_mixed_dtypes(xp, device, sectors, sectors_start, s
 
     # the direction bins are unchanged: same values and still the dtype of the speed
     assert dir_bins.dtype == sp_dtype
-    bins_ref = np.linspace(start, start + 360.0, sectors + 1, dtype=sp_np_dtype)
-    assert xp.all(dir_bins == xp.asarray(bins_ref, dtype=sp_dtype, device=device))
+    bins_ref = xp.linspace(start, start + 360.0, sectors + 1, dtype=sp_dtype, device=device)
+    assert xp.all(dir_bins == bins_ref)
 
 
 # The direction bins are built in the dtype of the speed, but they must not be used to convert the
