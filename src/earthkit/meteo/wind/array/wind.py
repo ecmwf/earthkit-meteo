@@ -408,10 +408,14 @@ def windrose(
     # NOTE: np.histogram2d is only available in numpy. For other namespaces we use a fallback implementation
     # based on histogramdd. (See utils.compute.histogram2d). However, neither histogram2d nor
     # histogramdd are part of the array API standard.
+    hist_dtype = xp.result_type(speed.dtype, direction.dtype)
     res = xp.histogram2d(
-        speed,
-        direction,
-        bins=[speed_bins, dir_bins],
+        xp.asarray(speed, dtype=hist_dtype, device=device),
+        xp.asarray(direction, dtype=hist_dtype, device=device),
+        bins=[
+            xp.asarray(speed_bins, dtype=hist_dtype, device=device),
+            xp.asarray(dir_bins, dtype=hist_dtype, device=device),
+        ],
     )[0]
 
     return ((res * 100.0 / res.sum()) if percent else res), dir_bins

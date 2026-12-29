@@ -117,11 +117,11 @@ def test_quantiles_core(xp, device, data, which, kwargs, v_ref, method):
 def test_quantiles_nans(xp, device, arr):
     arr = xp.asarray(arr, device=device)
     qs = xp.asarray([0.0, 0.25, 0.5, 0.75, 1.0], device=device)
-    bulk = xp.asarray([quantile for quantile in stats.iter_quantiles(arr, qs, method="numpy_bulk")])
-    r1 = xp.asarray([quantile for quantile in stats.iter_quantiles(arr, qs, method="sort")])
+    bulk = xp.stack(list(stats.iter_quantiles(arr, qs, method="numpy_bulk")))
+    r1 = xp.stack(list(stats.iter_quantiles(arr, qs, method="sort")))
     assert bulk.shape == r1.shape
     assert xp.allclose(bulk, r1, equal_nan=True)
-    r2 = xp.asarray([quantile for quantile in stats.iter_quantiles(arr, qs, method="numpy")])
+    r2 = xp.stack(list(stats.iter_quantiles(arr, qs, method="numpy")))
     assert bulk.shape == r2.shape
     assert xp.allclose(bulk, r2, equal_nan=True)
 
@@ -129,6 +129,6 @@ def test_quantiles_nans(xp, device, arr):
 @pytest.mark.parametrize("xp, device", NAMESPACE_DEVICES)
 def test_quantiles_dim_argument(xp, device):
     arr = xp.asarray([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0]], device=device)
-    got = xp.asarray([q for q in stats.iter_quantiles(arr, which=[0.5], dim=1, method="numpy")])[0]
+    got = xp.stack(list(stats.iter_quantiles(arr, which=[0.5], dim=1, method="numpy")))[0]
     ref = xp.asarray([2.0, 4.0], device=device)
     assert xp.allclose(got, ref)

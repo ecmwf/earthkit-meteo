@@ -704,11 +704,12 @@ def test_dewpoint_from_specific_humidity(q, p, v_ref, xp, device):
 @pytest.mark.parametrize("xp, device", NAMESPACE_DEVICES)
 def test_dewpoint_from_mixing_ratio_roundtrip(xp, device):
     # dewpoint_from_mixing_ratio is the inverse of mixing_ratio_from_dewpoint
-    td = xp.asarray([200.0, 233.15, 253.15, 273.15, 288.15, 303.15], device=device)
-    p = xp.asarray([5000.0, 20000.0, 50000.0, 85000.0, 100000.0, 105000.0], device=device)
-    w = thermo.array.mixing_ratio_from_dewpoint(td, p)
-    td_back = thermo.array.dewpoint_from_mixing_ratio(w, p)
-    assert xp.allclose(td_back, td, rtol=0, atol=1e-6)
+    for dtype, atol in ((xp.float64, 1e-6), (xp.float32, 1e-4)):
+        td = xp.asarray([200.0, 233.15, 253.15, 273.15, 288.15, 303.15], dtype=dtype, device=device)
+        p = xp.asarray([5000.0, 20000.0, 50000.0, 85000.0, 100000.0, 105000.0], dtype=dtype, device=device)
+        w = thermo.array.mixing_ratio_from_dewpoint(td, p)
+        td_back = thermo.array.dewpoint_from_mixing_ratio(w, p)
+        assert xp.allclose(td_back, td, rtol=0, atol=atol)
 
 
 @pytest.mark.parametrize("xp, device", NAMESPACE_DEVICES)
@@ -1167,7 +1168,7 @@ def _wbpt_grid(xp, device, dtype):
     t, td, p = np.concatenate(t), np.concatenate(td), np.concatenate(p)
     q = np.asarray(thermo.array.specific_humidity_from_dewpoint(td, p))
 
-    return tuple(xp.asarray(v.astype(dtype), device=device) for v in (t, td, q, p))
+    return tuple(xp.asarray(v, dtype=dtype, device=device) for v in (t, td, q, p))
 
 
 def _wbpt_calls(td, q):
