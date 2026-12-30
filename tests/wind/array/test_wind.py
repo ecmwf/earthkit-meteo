@@ -56,7 +56,7 @@ def test_wind_speed(u, v, v_ref, xp, device):
             [0, 1, 1, 1, 0, -1, -1, -1, 0, np.nan, 1, np.nan],
             [1, 1, 0, -1, -1, -1, 0, 1, 0, 1, np.nan, np.nan],
             {"convention": "meteo"},
-            [180.0, 225, 270, 315, 0, 45, 90, 135, 270, np.nan, np.nan, np.nan],
+            [180.0, 225, 270, 315, 0, 45, 90, 135, np.nan, np.nan, np.nan, np.nan],
         ),
         (
             [0, 1, 1, 1, 0, -1, -1, -1, 0, np.nan, 1, np.nan],
@@ -71,7 +71,7 @@ def test_wind_speed(u, v, v_ref, xp, device):
                 225,
                 180,
                 135.0,
-                0,
+                np.nan,
                 np.nan,
                 np.nan,
                 np.nan,
@@ -90,7 +90,7 @@ def test_wind_speed(u, v, v_ref, xp, device):
                 -135,
                 180,
                 135,
-                0,
+                np.nan,
                 np.nan,
                 np.nan,
                 np.nan,
@@ -131,7 +131,7 @@ def test_wind_direction(u, v, v_ref, kwargs, xp, device):
                 np.nan,
                 np.nan,
             ],
-            [180.0, 225, 270, 315, 0, 45, 90, 135, 270, np.nan, np.nan, np.nan],
+            [180.0, 225, 270, 315, 0, 45, 90, 135, np.nan, np.nan, np.nan, np.nan],
         )
     ],
 )
