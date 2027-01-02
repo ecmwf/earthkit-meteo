@@ -236,6 +236,37 @@ def test_cape_cin_missing_values():
         assert not np.isnan(cin[2])
 
 
+@pytest.mark.parametrize("parcel_type", PARCEL_TYPES)
+@pytest.mark.parametrize(
+    "level_idx, expected",
+    [
+        (10, {"surface": (2231.85, 115.05), "mixed": (3524.52, 7.46), "mu": (4538.33, 1.35)}),
+        (4, {"surface": (2130.30, 115.05), "mixed": (3430.75, 7.46), "mu": (4450.68, 1.35)}),
+    ],
+)
+def test_cape_cin_missing_level_matches_omitted_level(parcel_type, level_idx, expected):
+    """A missing value at one above-ground level must be ignored, giving the
+    same CAPE/CIN as omitting that level.
+    """
+    p = np.array([1000, 925, 850, 700, 500, 400, 300, 250, 200, 150, 100.0]) * 100
+    t = np.array([302, 296, 291, 281, 263, 252, 236, 226, 215, 205, 197.0])
+    q = np.array([18, 15, 12, 6, 2, 0.8, 0.2, 0.1, 0.03, 0.005, 0.003]) * 1e-3
+    zh = np.array([90, 780, 1520, 3170, 5880, 7600, 9720, 11000, 12500, 14300, 16700.0])
+    sfc = (101000.0, 300.0, 0.016, 0.0)
+
+    q_missing = q.copy()
+    q_missing[level_idx] = np.nan
+    keep = np.arange(p.size) != level_idx
+
+    func = _cape_cin_func(parcel_type)
+    cape_missing, cin_missing = func(p, t, q_missing, zh, *sfc)
+    cape_omitted, cin_omitted = func(p[keep], t[keep], q[keep], zh[keep], *sfc)
+
+    np.testing.assert_allclose(cape_missing, cape_omitted, atol=1e-6)
+    np.testing.assert_allclose(cin_missing, cin_omitted, atol=1e-6)
+    np.testing.assert_allclose([cape_missing, cin_missing], expected[parcel_type], atol=0.1)
+
+
 def test_mixed_layer_cape_cin_layer_depth_forwarded():
     data = CapeCinData()
     p = data.p["unstable"][:, None]
