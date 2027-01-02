@@ -540,10 +540,10 @@ class _CapeCinComp:
         # This means that any level containing unexpected NaNs will be masked to NaN
         # and ignored in subsequent computations.
         if allow_nans and unexpected_nan.any():
-            p = np.where(unexpected_nan[None, ...], np.nan, p)
-            t = np.where(unexpected_nan[None, ...], np.nan, t)
-            q = np.where(unexpected_nan[None, ...], np.nan, q)
-            zh = np.where(unexpected_nan[None, ...], np.nan, zh)
+            p = np.where(bad_data_in_grid, np.nan, p)
+            t = np.where(bad_data_in_grid, np.nan, t)
+            q = np.where(bad_data_in_grid, np.nan, q)
+            zh = np.where(bad_data_in_grid, np.nan, zh)
 
         # Sort ascending by pressure; NaN (sub-ground) levels sort to the end
         p, t, q, zh = self._sort_pressure_levels(p, t, q, zh)
